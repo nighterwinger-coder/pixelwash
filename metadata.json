@@ -1,0 +1,6 @@
+{
+  "name": "PixelWash",
+  "description": "A 3D isometric power-washing and forced-perspective image-reveal game built with Three.js.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
