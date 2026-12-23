@@ -2,8 +2,9 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   Box,
   Check,
-  Crosshair,
   Eye,
+  Home,
+  Pause,
   Play,
   RotateCcw,
   Shuffle,
@@ -17,6 +18,9 @@ import { PixelWashEngine } from './game/PixelWashEngine';
 import {
   NOZZLES,
   STAGE_PRESETS,
+  STAR_THREE_LIMIT_SEC,
+  STAR_TWO_LIMIT_SEC,
+  formatTime,
   type FilterMode,
   type HudSnapshot,
   type NozzleId,
@@ -27,15 +31,18 @@ const INITIAL_HUD: HudSnapshot = {
   mode: 'title',
   stageId: 'astronaut',
   stageTitle: 'STAGE 1: MYSTERY BLOCKS',
-  revealName: 'Starlight Astronaut',
+  revealName: 'Stage 1',
   isCustomImage: false,
+  isPreviewReveal: false,
+  solvedStages: [],
   filterMode: 'mosaic',
   revealPreviewStyle: 'original',
   nozzle: 'wide40',
   cleanedPct: 0,
   imagePct: 0,
   blocksPct: 0,
-  stars: 0,
+  stainsPct: 0,
+  stars: 3,
   score: 0,
   elapsedSec: 0,
   muted: false,
@@ -44,6 +51,9 @@ const INITIAL_HUD: HudSnapshot = {
   pointerLockFailed: false,
   targetInRange: false,
   targetIsDirty: false,
+  targetIsStain: false,
+  stainHintVisible: false,
+  confirmShuffleOpen: false,
   mapSeed: 1,
   arenaW: 24,
   arenaD: 24,
@@ -64,18 +74,22 @@ const REVEAL_STYLE_OPTIONS: Array<{ id: RevealPreviewStyle; label: string }> = [
 
 const NOZZLE_ORDER: NozzleId[] = ['fan15', 'wide40', 'soap'];
 
-function formatTime(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${m}:${s.toString().padStart(2, '0')}`;
-}
-
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<PixelWashEngine | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [inspecting3D, setInspecting3D] = useState(false);
+  const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [touchNoticeDismissed, setTouchNoticeDismissed] = useState(false);
+
+  useEffect(() => {
+    const coarse =
+      (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+      'ontouchstart' in window ||
+      navigator.maxTouchPoints > 0;
+    setIsTouchDevice(coarse);
+  }, []);
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -109,8 +123,11 @@ export default function App() {
   const ringOffset = ringCirc * (1 - Math.min(100, Math.max(0, hud.cleanedPct)) / 100);
 
   const activeNozzle = NOZZLES[hud.nozzle];
-  const showCrosshair = hud.mode === 'playing' && (hud.pointerLocked || hud.pointerLockFailed);
-  const showResumePrompt = hud.mode === 'playing' && !hud.pointerLocked && !hud.pointerLockFailed;
+  const showCrosshair =
+    hud.mode === 'playing' &&
+    !hud.confirmShuffleOpen &&
+    (hud.pointerLocked || hud.pointerLockFailed);
+  const stainBlocked = hud.targetIsStain && hud.nozzle !== 'fan15';
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#d9ecfa] text-slate-900">
@@ -131,6 +148,20 @@ export default function App() {
         onChange={handleFileChange}
       />
 
+      {/* Touch Device Notice */}
+      {isTouchDevice && !touchNoticeDismissed && (
+        <div className="absolute top-3 left-1/2 z-50 flex w-[min(92vw,420px)] -translate-x-1/2 items-center justify-between gap-3 rounded-2xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xl">
+          <span>Best played on desktop with keyboard and mouse</span>
+          <button
+            type="button"
+            onClick={() => setTouchNoticeDismissed(true)}
+            className="shrink-0 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/25"
+          >
+            OK
+          </button>
+        </div>
+      )}
+
       {/* WebGL Error Fallback */}
       {hud.webglError && (
         <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#d9ecfa] p-6">
@@ -149,7 +180,13 @@ export default function App() {
             style={{
               width: `${activeNozzle.reticleSizePx}px`,
               height: `${activeNozzle.reticleSizePx}px`,
-              border: `2px solid ${hud.targetIsDirty ? activeNozzle.color : 'rgba(255,255,255,0.78)'}`,
+              border: `2px ${stainBlocked ? 'dashed' : 'solid'} ${
+                stainBlocked
+                  ? '#ef4444'
+                  : hud.targetIsDirty
+                    ? activeNozzle.color
+                    : 'rgba(255,255,255,0.78)'
+              }`,
               boxShadow: '0 0 0 1px rgba(15,23,42,0.45)',
               transform: `scale(${hud.isSpraying ? 1.12 : 1})`,
               opacity: hud.targetInRange ? 0.96 : 0.48,
@@ -158,7 +195,11 @@ export default function App() {
             <div
               className="h-1.5 w-1.5 rounded-full"
               style={{
-                backgroundColor: hud.targetIsDirty ? activeNozzle.color : '#ffffff',
+                backgroundColor: stainBlocked
+                  ? '#ef4444'
+                  : hud.targetIsDirty
+                    ? activeNozzle.color
+                    : '#ffffff',
                 boxShadow: '0 0 3px rgba(15,23,42,0.75)',
               }}
             />
@@ -166,24 +207,131 @@ export default function App() {
         </div>
       )}
 
-      {/* Click-to-Resume Pointer Lock Overlay (Esc unlocks cursor cleanly) */}
-      {showResumePrompt && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
-          <button
-            type="button"
-            onClick={() => engineRef.current?.requestPointerLock()}
-            className="pointer-events-auto flex items-center gap-3 rounded-3xl bg-slate-900/90 px-6 py-4 text-white shadow-2xl transition-transform hover:scale-[1.03] active:scale-95"
-          >
-            <Crosshair className="h-5 w-5 text-amber-400" />
-            <div className="text-left">
-              <div className="font-display text-base font-extrabold leading-tight">
-                Click to Lock Aim &amp; Wash
+      {/* First-Time Stubborn Stain Nozzle Hint */}
+      {hud.stainHintVisible && !hud.confirmShuffleOpen && (
+        <div className="pointer-events-none absolute bottom-16 left-1/2 z-30 -translate-x-1/2 rounded-2xl bg-slate-900 px-4 py-2 text-xs font-bold text-white shadow-xl">
+          Stubborn stain! Switch to <span className="text-red-400">15° Fan</span> (Key 1) to remove it.
+        </div>
+      )}
+
+      {/* IN-PAGE SHUFFLE CONFIRMATION MODAL */}
+      {hud.confirmShuffleOpen && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-900/48 p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="text-center">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-sky-100 text-sky-600">
+                <Shuffle className="h-5 w-5" />
               </div>
-              <div className="text-xs font-medium text-slate-300">
-                WASD Move · Space Jump · Esc Release Cursor
+              <h2 className="font-display mt-3 text-xl font-extrabold text-slate-900">
+                Shuffle Map?
+              </h2>
+              <p className="mt-1.5 text-sm font-medium text-slate-600">
+                This creates a new block layout and resets your current progress ({hud.cleanedPct}%), score, and time.
+              </p>
+            </div>
+            <div className="mt-5 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.cancelShuffleConfirm()}
+                className="rounded-2xl bg-slate-100 px-4 py-2.5 text-sm font-bold text-slate-800 transition-colors hover:bg-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.confirmShuffle()}
+                className="rounded-2xl bg-amber-400 px-4 py-2.5 text-sm font-extrabold text-slate-900 transition-colors hover:bg-amber-300"
+              >
+                Shuffle Map
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PAUSE MENU MODAL (Triggered by Esc, P, or Pause button) */}
+      {hud.mode === 'paused' && !hud.confirmShuffleOpen && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-900/42 p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="text-center">
+              <div className="font-display text-2xl font-extrabold text-slate-900">Paused</div>
+              <p className="mt-1 text-xs font-semibold text-slate-500">
+                {hud.stageTitle} · {hud.arenaW}×{hud.arenaD}
+              </p>
+            </div>
+
+            <div className="mt-5 grid grid-cols-3 gap-2 rounded-2xl bg-slate-100 p-3 text-center">
+              <div>
+                <div className="font-mono-num text-base font-bold text-slate-900">
+                  {hud.cleanedPct}%
+                </div>
+                <div className="text-[11px] font-semibold text-slate-500">Cleaned</div>
+              </div>
+              <div>
+                <div className="font-mono-num text-base font-bold text-slate-900">
+                  {hud.score.toLocaleString()}
+                </div>
+                <div className="text-[11px] font-semibold text-slate-500">Score</div>
+              </div>
+              <div>
+                <div className="font-mono-num text-base font-bold text-slate-900">
+                  {formatTime(hud.elapsedSec)}
+                </div>
+                <div className="text-[11px] font-semibold text-slate-500">Time</div>
               </div>
             </div>
-          </button>
+
+            <div className="mt-5 flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.resumeGame()}
+                className="font-display flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-400 px-5 py-3 text-base font-extrabold text-slate-900 shadow-sm transition-transform hover:scale-[1.02] hover:bg-amber-300 active:scale-95"
+              >
+                <Play className="h-4 w-4 fill-slate-900" />
+                <span>Resume</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engineRef.current?.returnToMenu()}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-slate-800 active:scale-95"
+              >
+                <Home className="h-4 w-4" />
+                <span>Return to Main Menu</span>
+              </button>
+
+              <div className="mt-1 grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.replayStage()}
+                  className="flex items-center justify-center gap-1 rounded-xl bg-slate-100 px-2.5 py-2 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-200"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Restart</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.requestShuffleConfirm()}
+                  className="flex items-center justify-center gap-1 rounded-xl bg-slate-100 px-2.5 py-2 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-200"
+                >
+                  <Shuffle className="h-3.5 w-3.5" />
+                  <span>Shuffle</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.toggleMute()}
+                  className="flex items-center justify-center gap-1 rounded-xl bg-slate-100 px-2.5 py-2 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-200"
+                >
+                  {hud.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                  <span>{hud.muted ? 'Muted' : 'Sound'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4 text-center text-[11px] font-medium text-slate-400">
+              Press Esc or P to resume
+            </div>
+          </div>
         </div>
       )}
 
@@ -255,20 +403,26 @@ export default function App() {
           <div className="flex flex-col items-center gap-3 pb-2">
             {/* Compact stage, filter & map shuffle bar */}
             <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl bg-white/92 px-3 py-2 shadow-lg">
-              {STAGE_PRESETS.map((st, idx) => (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() => engineRef.current?.selectPresetStage(st.id, true)}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-                    !hud.isCustomImage && hud.stageId === st.id
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  {idx + 1}. {st.revealName}
-                </button>
-              ))}
+              {STAGE_PRESETS.map((st) => {
+                const isSolved = hud.solvedStages.includes(st.id);
+                const label = isSolved
+                  ? `Stage ${st.stageNumber}: ${st.revealName}`
+                  : `Stage ${st.stageNumber}`;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => engineRef.current?.selectPresetStage(st.id, true)}
+                    className={`rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                      !hud.isCustomImage && hud.stageId === st.id
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
               <div className="mx-1 hidden h-5 w-px bg-slate-200 sm:block" />
               <div className="flex items-center gap-1">
                 {FILTER_OPTIONS.map((opt) => (
@@ -371,7 +525,7 @@ export default function App() {
                   ))}
                 </div>
                 <span className="font-mono-num text-xs font-semibold text-slate-600">
-                  {hud.score.toLocaleString()} pts
+                  {formatTime(hud.elapsedSec)} · {hud.score.toLocaleString()} pts
                 </span>
               </div>
             </div>
@@ -383,8 +537,8 @@ export default function App() {
               </div>
               <div className="mt-1.5 flex items-center gap-4 text-xs font-semibold text-slate-600">
                 <div className="flex items-center gap-2">
-                  <span className="whitespace-nowrap">Reveal Mystery Image</span>
-                  <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-200">
+                  <span className="whitespace-nowrap">Image</span>
+                  <div className="h-2 w-16 overflow-hidden rounded-full bg-slate-200">
                     <div
                       className="h-full rounded-full bg-sky-500 transition-all duration-150"
                       style={{ width: `${hud.imagePct}%` }}
@@ -393,14 +547,24 @@ export default function App() {
                   <span className="font-mono-num w-8 text-right text-slate-900">{hud.imagePct}%</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="whitespace-nowrap">Clean Obstacle Blocks</span>
-                  <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-200">
+                  <span className="whitespace-nowrap">Blocks</span>
+                  <div className="h-2 w-16 overflow-hidden rounded-full bg-slate-200">
                     <div
                       className="h-full rounded-full bg-amber-400 transition-all duration-150"
                       style={{ width: `${hud.blocksPct}%` }}
                     />
                   </div>
                   <span className="font-mono-num w-8 text-right text-slate-900">{hud.blocksPct}%</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="whitespace-nowrap">Stains (Fan)</span>
+                  <div className="h-2 w-16 overflow-hidden rounded-full bg-slate-200">
+                    <div
+                      className="h-full rounded-full bg-red-500 transition-all duration-150"
+                      style={{ width: `${hud.stainsPct}%` }}
+                    />
+                  </div>
+                  <span className="font-mono-num w-8 text-right text-slate-900">{hud.stainsPct}%</span>
                 </div>
               </div>
             </div>
@@ -453,7 +617,7 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => engineRef.current?.shuffleMap()}
+                  onClick={() => engineRef.current?.requestShuffleConfirm()}
                   className="flex items-center gap-1.5 rounded-2xl bg-white/94 px-3 py-1.5 text-xs font-bold text-slate-800 shadow-md transition-colors hover:bg-slate-50 whitespace-nowrap"
                   title="Generate a new randomized map (R)"
                 >
@@ -472,7 +636,7 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => engineRef.current?.triggerReveal()}
+                  onClick={() => engineRef.current?.previewReveal()}
                   className="flex items-center gap-1.5 rounded-2xl bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white shadow-md transition-colors hover:bg-emerald-600 whitespace-nowrap"
                 >
                   <Eye className="h-3.5 w-3.5" />
@@ -486,6 +650,16 @@ export default function App() {
                   aria-label={hud.muted ? 'Unmute sound' : 'Mute sound'}
                 >
                   {hud.muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.pauseGame()}
+                  className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/94 text-slate-700 shadow-md transition-colors hover:bg-slate-50"
+                  aria-label="Pause game"
+                  title="Pause (Esc / P)"
+                >
+                  <Pause className="h-4 w-4" />
                 </button>
               </div>
             </div>
@@ -508,15 +682,19 @@ export default function App() {
         </div>
       )}
 
-      {/* BIRD'S-EYE REVEAL CELEBRATORY BANNER */}
+      {/* BIRD'S-EYE REVEAL BANNER (Win vs non-winning Preview) */}
       {hud.mode === 'revealed' && (
         <div className="pointer-events-none absolute inset-0 z-30 flex flex-col justify-between p-4 sm:p-6">
           <div className="flex items-start justify-between">
             <div className="pointer-events-auto rounded-2xl bg-white/94 px-4 py-2.5 shadow-lg">
               <div className="flex items-center gap-2">
-                <Check className="h-4 w-4 text-emerald-600" strokeWidth={3} />
+                {hud.isPreviewReveal ? (
+                  <Eye className="h-4 w-4 text-sky-600" strokeWidth={2.5} />
+                ) : (
+                  <Check className="h-4 w-4 text-emerald-600" strokeWidth={3} />
+                )}
                 <span className="font-display text-sm font-extrabold text-slate-900">
-                  {hud.revealName}
+                  {hud.isPreviewReveal ? 'Preview' : hud.revealName}
                 </span>
                 <span className="text-slate-300">·</span>
                 <span className="font-mono-num text-xs font-semibold text-slate-600">
@@ -563,58 +741,94 @@ export default function App() {
             </div>
           </div>
 
-          <div className="banner-rise pointer-events-auto absolute bottom-5 left-1/2 flex w-[min(680px,94vw)] flex-col items-center gap-3 rounded-3xl bg-white/96 px-6 py-4 shadow-2xl sm:flex-row sm:justify-between">
-            <div className="flex items-center gap-3.5">
-              <div className="flex items-center gap-0.5">
-                {[1, 2, 3].map((n) => (
-                  <Star key={n} className="h-7 w-7 fill-amber-400 text-amber-500" />
-                ))}
-              </div>
+          {hud.isPreviewReveal ? (
+            <div className="banner-rise pointer-events-auto absolute bottom-5 left-1/2 flex w-[min(540px,94vw)] flex-col items-center gap-3 rounded-3xl bg-white/96 px-6 py-4 shadow-2xl sm:flex-row sm:justify-between">
               <div>
                 <h2 className="font-display text-xl font-extrabold leading-tight text-slate-900">
-                  Image Revealed!
+                  Preview
                 </h2>
                 <p className="font-mono-num text-xs font-semibold text-slate-500">
-                  100% CLEAN · {hud.score.toLocaleString()} pts
+                  {hud.cleanedPct}% cleaned · {hud.score.toLocaleString()} pts ·{' '}
+                  {formatTime(hud.elapsedSec)}
                 </p>
               </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setInspecting3D(false);
-                  engineRef.current?.replayStage();
+                  engineRef.current?.exitPreviewReveal();
                 }}
-                className="flex items-center gap-1.5 rounded-2xl bg-slate-100 px-3.5 py-2.5 text-xs font-bold text-slate-800 transition-colors hover:bg-slate-200 whitespace-nowrap"
-              >
-                <RotateCcw className="h-4 w-4" />
-                <span>Replay</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={triggerFileUpload}
-                className="flex items-center gap-1.5 rounded-2xl bg-sky-100 px-3.5 py-2.5 text-xs font-bold text-sky-900 transition-colors hover:bg-sky-200 whitespace-nowrap"
-              >
-                <Upload className="h-4 w-4" />
-                <span>Upload Image</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setInspecting3D(false);
-                  engineRef.current?.nextStage();
-                }}
-                className="font-display flex items-center gap-1.5 rounded-2xl bg-amber-400 px-4 py-2.5 text-xs font-extrabold text-slate-900 shadow-sm transition-transform hover:scale-[1.03] hover:bg-amber-300 active:scale-95 whitespace-nowrap"
+                className="font-display flex items-center gap-1.5 rounded-2xl bg-amber-400 px-5 py-2.5 text-sm font-extrabold text-slate-900 shadow-sm transition-transform hover:scale-[1.03] hover:bg-amber-300 active:scale-95 whitespace-nowrap"
               >
                 <Play className="h-3.5 w-3.5 fill-slate-900" />
-                <span>Wash Another Image</span>
+                <span>Back to Game</span>
               </button>
             </div>
-          </div>
+          ) : (
+            <div className="banner-rise pointer-events-auto absolute bottom-5 left-1/2 flex w-[min(720px,94vw)] flex-col items-center gap-3 rounded-3xl bg-white/96 px-6 py-4 shadow-2xl sm:flex-row sm:justify-between">
+              <div className="flex items-center gap-3.5">
+                <div className="flex items-center gap-0.5" aria-label={`${hud.stars} of 3 stars`}>
+                  {[1, 2, 3].map((n) => (
+                    <Star
+                      key={n}
+                      className={`h-7 w-7 ${
+                        hud.stars >= n
+                          ? 'fill-amber-400 text-amber-500'
+                          : 'fill-slate-200 text-slate-300'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <div>
+                  <h2 className="font-display text-xl font-extrabold leading-tight text-slate-900">
+                    Image Revealed!
+                  </h2>
+                  <p className="font-mono-num text-xs font-semibold text-slate-600">
+                    {formatTime(hud.elapsedSec)} · {hud.cleanedPct}% CLEAN ·{' '}
+                    {hud.score.toLocaleString()} pts
+                  </p>
+                  <p className="font-mono-num text-[11px] font-medium text-slate-400">
+                    3★ ≤ {formatTime(STAR_THREE_LIMIT_SEC)} · 2★ ≤ {formatTime(STAR_TWO_LIMIT_SEC)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspecting3D(false);
+                    engineRef.current?.replayStage();
+                  }}
+                  className="flex items-center gap-1.5 rounded-2xl bg-slate-100 px-3.5 py-2.5 text-xs font-bold text-slate-800 transition-colors hover:bg-slate-200 whitespace-nowrap"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>Replay</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={triggerFileUpload}
+                  className="flex items-center gap-1.5 rounded-2xl bg-sky-100 px-3.5 py-2.5 text-xs font-bold text-sky-900 transition-colors hover:bg-sky-200 whitespace-nowrap"
+                >
+                  <Upload className="h-4 w-4" />
+                  <span>Upload Image</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspecting3D(false);
+                    engineRef.current?.nextStage();
+                  }}
+                  className="font-display flex items-center gap-1.5 rounded-2xl bg-amber-400 px-4 py-2.5 text-xs font-extrabold text-slate-900 shadow-sm transition-transform hover:scale-[1.03] hover:bg-amber-300 active:scale-95 whitespace-nowrap"
+                >
+                  <Play className="h-3.5 w-3.5 fill-slate-900" />
+                  <span>Wash Another Image</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

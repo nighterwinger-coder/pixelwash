@@ -1,4 +1,4 @@
-export type GameMode = 'title' | 'playing' | 'revealing' | 'revealed';
+export type GameMode = 'title' | 'playing' | 'paused' | 'revealing' | 'revealed';
 
 export type NozzleId = 'fan15' | 'wide40' | 'soap';
 
@@ -114,12 +114,15 @@ export interface HudSnapshot {
   stageTitle: string;
   revealName: string;
   isCustomImage: boolean;
+  isPreviewReveal: boolean;
+  solvedStages: StagePresetId[];
   filterMode: FilterMode;
   revealPreviewStyle: RevealPreviewStyle;
   nozzle: NozzleId;
   cleanedPct: number;
   imagePct: number;
   blocksPct: number;
+  stainsPct: number;
   stars: number;
   score: number;
   elapsedSec: number;
@@ -129,6 +132,9 @@ export interface HudSnapshot {
   pointerLockFailed: boolean;
   targetInRange: boolean;
   targetIsDirty: boolean;
+  targetIsStain: boolean;
+  stainHintVisible: boolean;
+  confirmShuffleOpen: boolean;
   mapSeed: number;
   arenaW: number;
   arenaD: number;
@@ -141,3 +147,28 @@ export const DEFAULT_ARENA_DEPTH = 24;
 export const MASK_SIZE = 1024;
 export const COVERAGE_RES = 128;
 export const REVEAL_THRESHOLD = 90;
+
+/** Fixed washing simulation rate (Hz) for frame-rate independent cleaning */
+export const WASH_TICK_HZ = 30;
+export const WASH_TICK_DT = 1 / WASH_TICK_HZ;
+export const WASH_STRENGTH_FACTOR = 0.667;
+
+/** Fraction of arena covered by stubborn stains (only 15° Fan removes them) */
+export const STUBBORN_STAIN_RATIO = 0.15;
+
+/** Completion-time star limits in seconds (easy to tune) */
+export const STAR_THREE_LIMIT_SEC = 180; // 3:00
+export const STAR_TWO_LIMIT_SEC = 300; // 5:00
+
+export function computeStarsForTime(elapsedSec: number): number {
+  if (elapsedSec <= STAR_THREE_LIMIT_SEC) return 3;
+  if (elapsedSec <= STAR_TWO_LIMIT_SEC) return 2;
+  return 1;
+}
+
+export function formatTime(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}

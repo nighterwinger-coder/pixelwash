@@ -21,6 +21,9 @@ import {
   NOZZLES,
   REVEAL_THRESHOLD,
   STAGE_PRESETS,
+  WASH_STRENGTH_FACTOR,
+  WASH_TICK_DT,
+  computeStarsForTime,
   type FilterMode,
   type GameMode,
   type HudSnapshot,
@@ -30,6 +33,29 @@ import {
   type StagePresetId,
 } from './types';
 import { createWashableArena, type WashableArena } from './world';
+
+const SOLVED_STAGES_KEY = 'pixelwash_solved_stages_v1';
+
+function loadSolvedStages(): Set<StagePresetId> {
+  try {
+    const raw = window.localStorage.getItem(SOLVED_STAGES_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    const valid = new Set<StagePresetId>(STAGE_PRESETS.map((s) => s.id));
+    return new Set(parsed.filter((id): id is StagePresetId => valid.has(id)));
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSolvedStages(stages: Set<StagePresetId>): void {
+  try {
+    window.localStorage.setItem(SOLVED_STAGES_KEY, JSON.stringify(Array.from(stages)));
+  } catch {
+    // Ignore storage errors (private mode / quota).
+  }
+}
 
 const PLAYER_RADIUS = 0.42;
 const PLAYER_SPEED = 6.6;
@@ -177,10 +203,24 @@ export class PixelWashEngine {
 
   private raycaster = new THREE.Raycaster();
   private hasHit = false;
+  private hitObject: THREE.Object3D | null = null;
   private hitPoint = new THREE.Vector3(0, 0, 0);
   private hitNormal = new THREE.Vector3(0, 1, 0);
   private targetInRange = false;
   private targetIsDirty = false;
+  private targetIsStain = false;
+
+  // Fixed-rate 30 Hz washing accumulator & stain hint state
+  private washAccum = 0;
+  private stainHintShown = false;
+  private stainHintExpiresAt = 0;
+
+  // In-page shuffle confirmation dialog state
+  private confirmShuffleOpen = false;
+  private shuffleReturnMode: GameMode = 'playing';
+
+  // Solved stage persistence (shows artwork name only after solving)
+  private solvedStages = loadSolvedStages();
 
   private score = 0;
   private scoreAccum = 0;
@@ -191,6 +231,12 @@ export class PixelWashEngine {
   private revealTimer = 0;
   private revealCenter = new THREE.Vector2(0, 0);
   private revealInspect3D = false;
+  private isPreviewReveal = false;
+  private previewSavedPos = new THREE.Vector3();
+  private previewSavedYaw = SPAWN_YAW;
+  private previewSavedPitch = -0.14;
+  private previewSavedSmoothEyeY = EYE_HEIGHT;
+  private previewSavedReturnMode: GameMode = 'playing';
   private revealStartCamPos = new THREE.Vector3();
   private revealStartTarget = new THREE.Vector3();
   private revealStartFov = FPS_FOV;
@@ -487,8 +533,8 @@ export class PixelWashEngine {
   private seedStarterSplash(): void {
     const sx = -this.arena.halfW + 4.9;
     const sz = this.arena.halfD - 4.4;
-    this.arena.paintWorldHit(sx, sz, 56, 0.92);
-    this.arena.paintWorldHit(sx + 0.9, sz - 0.8, 42, 0.78);
+    this.arena.paintWorldHit(sx, 0, sz, 56, 0.92, false);
+    this.arena.paintWorldHit(sx + 0.9, 0, sz - 0.8, 42, 0.78, false);
   }
 
   private bindEvents(): void {
@@ -518,12 +564,21 @@ export class PixelWashEngine {
   };
 
   private handlePointerLockChange = (): void => {
-    this.pointerLocked = document.pointerLockElement === this.renderer?.domElement;
-    if (this.pointerLocked) {
+    const locked = document.pointerLockElement === this.renderer?.domElement;
+    this.pointerLocked = locked;
+    if (locked) {
       this.pointerLockFailed = false;
+      if (this.mode === 'paused') {
+        this.mode = 'playing';
+      }
     } else {
       this.isPointerDown = false;
       this.audio.setSprayState(false, this.nozzle);
+      // Automatically open Pause Menu when player presses Esc to unlock FPS cursor
+      if (this.mode === 'playing' && !this.confirmShuffleOpen) {
+        this.pauseGame();
+        return;
+      }
     }
     this.hudDirty = true;
     this.emitHud(true);
@@ -578,6 +633,13 @@ export class PixelWashEngine {
       return;
     }
 
+    if (this.confirmShuffleOpen) {
+      if (e.code === 'Escape' && !e.repeat) {
+        this.cancelShuffleConfirm();
+      }
+      return;
+    }
+
     if (this.mode === 'playing') {
       if (e.code === 'Space' && !e.repeat) {
         this.jumpBufferTimer = 0.14;
@@ -585,7 +647,16 @@ export class PixelWashEngine {
       if (e.code === 'Digit1') this.setNozzle('fan15');
       if (e.code === 'Digit2') this.setNozzle('wide40');
       if (e.code === 'Digit3') this.setNozzle('soap');
-      if (e.code === 'KeyR' && !e.repeat) this.shuffleMap();
+      if (e.code === 'KeyR' && !e.repeat) this.requestShuffleConfirm();
+      if ((e.code === 'KeyP' || e.code === 'Escape') && !e.repeat) {
+        this.pauseGame();
+      }
+    } else if (this.mode === 'paused') {
+      if (e.code === 'KeyR' && !e.repeat) {
+        this.requestShuffleConfirm();
+      } else if ((e.code === 'KeyP' || e.code === 'Escape' || e.code === 'Enter') && !e.repeat) {
+        this.resumeGame();
+      }
     }
   };
 
@@ -670,6 +741,98 @@ export class PixelWashEngine {
   };
 
   // --- Public Controls ---
+
+  public pauseGame(): void {
+    if (this.mode !== 'playing') return;
+    this.mode = 'paused';
+    this.keys.clear();
+    this.isPointerDown = false;
+    this.washAccum = 0;
+    this.audio.setSprayState(false, this.nozzle);
+    this.waterCone.visible = false;
+    this.reticleGroup.visible = false;
+    this.exitPointerLock();
+    this.hudDirty = true;
+    this.emitHud(true);
+  }
+
+  public resumeGame(): void {
+    if (this.mode !== 'paused' || this.confirmShuffleOpen) return;
+    this.audio.unlock();
+    this.mode = 'playing';
+    this.keys.clear();
+    this.isPointerDown = false;
+    this.washAccum = 0;
+    this.requestPointerLock();
+    this.hudDirty = true;
+    this.emitHud(true);
+  }
+
+  public requestShuffleConfirm(): void {
+    if (this.mode === 'playing' || this.mode === 'paused') {
+      this.shuffleReturnMode = this.mode;
+      this.confirmShuffleOpen = true;
+      this.keys.clear();
+      this.isPointerDown = false;
+      this.washAccum = 0;
+      this.audio.setSprayState(false, this.nozzle);
+      this.waterCone.visible = false;
+      this.reticleGroup.visible = false;
+      this.exitPointerLock();
+      this.hudDirty = true;
+      this.emitHud(true);
+      return;
+    }
+    this.shuffleMap();
+  }
+
+  public cancelShuffleConfirm(): void {
+    if (!this.confirmShuffleOpen) return;
+    this.confirmShuffleOpen = false;
+    this.keys.clear();
+    this.isPointerDown = false;
+    if (this.shuffleReturnMode === 'playing') {
+      this.mode = 'playing';
+      this.requestPointerLock();
+    }
+    this.hudDirty = true;
+    this.emitHud(true);
+  }
+
+  public confirmShuffle(): void {
+    if (!this.confirmShuffleOpen) return;
+    this.confirmShuffleOpen = false;
+    this.shuffleMap();
+    if (this.mode === 'paused' || this.mode === 'playing') {
+      this.mode = 'playing';
+      this.wand.group.visible = true;
+      this.requestPointerLock();
+    }
+    this.hudDirty = true;
+    this.emitHud(true);
+  }
+
+  public returnToMenu(): void {
+    this.audio.unlock();
+    this.keys.clear();
+    this.isPointerDown = false;
+    this.confirmShuffleOpen = false;
+    this.isPreviewReveal = false;
+    this.washAccum = 0;
+    this.audio.setSprayState(false, this.nozzle);
+    this.exitPointerLock();
+    this.mode = 'title';
+    this.wand.group.visible = false;
+    this.reticleGroup.visible = false;
+    this.waterCone.visible = false;
+    this.arena.resetGrime();
+    this.resetRunMetrics();
+    this.resetPlayerToSpawn();
+    this.seedStarterSplash();
+    this.updateHoseGeometry(true);
+    this.hudDirty = true;
+    this.emitHud(true);
+  }
 
   public startGame(): void {
     this.audio.unlock();
@@ -841,14 +1004,103 @@ export class PixelWashEngine {
     this.startGame();
   }
 
+  public previewReveal(): void {
+    if (this.mode === 'revealing' || this.mode === 'revealed') return;
+    this.audio.unlock();
+    this.isPointerDown = false;
+    this.washAccum = 0;
+    this.confirmShuffleOpen = false;
+    this.previewSavedReturnMode = this.mode === 'paused' ? 'playing' : this.mode;
+    this.previewSavedPos.copy(this.playerPos);
+    this.previewSavedYaw = this.yaw;
+    this.previewSavedPitch = this.pitch;
+    this.previewSavedSmoothEyeY = this.smoothEyeY;
+
+    this.exitPointerLock();
+    this.audio.setSprayState(false, this.nozzle);
+    this.audio.playNozzleClick();
+
+    this.isPreviewReveal = true;
+    this.mode = 'revealing';
+    this.revealInspect3D = false;
+    this.revealPreviewStyle = 'original';
+    this.revealTimer = 0;
+    this.revealWasTriggeredAt = this.simTime;
+    this.revealCenter.set(this.playerPos.x, this.playerPos.z);
+
+    this.revealStartCamPos.copy(this.camera.position);
+    this.revealStartFov = this.camera.fov;
+    this.revealStartUp.copy(this.camera.up);
+    this.camera.getWorldDirection(_vecA);
+    this.revealStartTarget.copy(this.camera.position).addScaledVector(_vecA, 14);
+    this.revealStartTarget.y = Math.max(0, this.revealStartTarget.y);
+
+    this.wand.group.visible = false;
+    this.reticleGroup.visible = false;
+    this.waterCone.visible = false;
+    this.hudDirty = true;
+    this.emitHud(true);
+  }
+
+  public exitPreviewReveal(): void {
+    if (!this.isPreviewReveal) return;
+    this.audio.unlock();
+    this.isPreviewReveal = false;
+    this.revealInspect3D = false;
+    this.revealPreviewStyle = 'original';
+    this.revealTimer = 0;
+    this.washAccum = 0;
+
+    // Restore shader uniforms without touching maskCanvas / coverage / elapsedSec / score
+    this.arena.uniforms.uPreviewReveal.value = 0;
+    this.arena.uniforms.uWaveActive.value = 0;
+    this.arena.uniforms.uWaveRadius.value = 0;
+    this.arena.uniforms.uRevealBoost.value = 0;
+    this.arena.uniforms.uOriginalBlend.value = 0;
+
+    this.fog.density = 0.0095;
+    this.hemiLight.intensity = 0.85;
+    this.keyLight.intensity = 2.0;
+    this.washerUnit.group.visible = true;
+    this.hoseMesh.visible = true;
+
+    this.playerPos.copy(this.previewSavedPos);
+    this.yaw = this.previewSavedYaw;
+    this.pitch = this.previewSavedPitch;
+    this.smoothEyeY = this.previewSavedSmoothEyeY;
+    this.camera.fov = FPS_FOV;
+    this.camera.up.set(0, 1, 0);
+    this.camera.updateProjectionMatrix();
+
+    this.mode = this.previewSavedReturnMode === 'title' ? 'title' : 'playing';
+    this.wand.group.visible = this.mode === 'playing';
+    this.keys.clear();
+    this.isPointerDown = false;
+    this.updateHoseGeometry(true);
+    if (this.mode === 'playing') {
+      this.requestPointerLock();
+    }
+    this.hudDirty = true;
+    this.emitHud(true);
+  }
+
   public triggerReveal(): void {
     if (this.mode === 'revealing' || this.mode === 'revealed') return;
     this.audio.unlock();
     this.isPointerDown = false;
+    this.washAccum = 0;
+    this.confirmShuffleOpen = false;
     this.exitPointerLock();
     this.audio.setSprayState(false, this.nozzle);
     this.audio.playRevealFanfare();
 
+    // Mark preset stage as solved so its artwork name is revealed on level buttons
+    if (!this.isCustomImage && !this.solvedStages.has(this.stageId)) {
+      this.solvedStages.add(this.stageId);
+      saveSolvedStages(this.solvedStages);
+    }
+
+    this.isPreviewReveal = false;
     this.mode = 'revealing';
     this.revealInspect3D = false;
     this.revealPreviewStyle = 'original';
@@ -906,8 +1158,10 @@ export class PixelWashEngine {
     this.score = 0;
     this.scoreAccum = 0;
     this.elapsedSec = 0;
+    this.washAccum = 0;
     this.popups = [];
     this.revealInspect3D = false;
+    this.isPreviewReveal = false;
     this.revealPreviewStyle = 'original';
     this.revealTimer = 0;
     this.fog.density = 0.0095;
@@ -916,6 +1170,7 @@ export class PixelWashEngine {
     this.arena.uniforms.uRevealBoost.value = 0;
     this.arena.uniforms.uOriginalBlend.value = 0;
     this.arena.uniforms.uWaveActive.value = 0;
+    this.arena.uniforms.uPreviewReveal.value = 0;
     this.washerUnit.group.visible = true;
     this.hoseMesh.visible = true;
   }
@@ -956,11 +1211,17 @@ export class PixelWashEngine {
     this.simTime += dt;
     this.arena.uniforms.uTime.value = this.simTime;
 
-    if (this.mode === 'playing') {
+    if (this.mode === 'playing' && !this.confirmShuffleOpen) {
       this.elapsedSec += dt;
       this.updateFirstPersonPlayer(dt);
       this.updateFirstPersonCameraAndWand(dt);
       this.updateAimAndSpray(dt);
+    } else if (this.mode === 'paused' || this.confirmShuffleOpen) {
+      // Freeze player movement, timer, and spray while holding current camera frame
+      this.audio.setSprayState(false, this.nozzle);
+      this.waterCone.visible = false;
+      this.reticleGroup.visible = false;
+      this.washAccum = 0;
     } else if (this.mode === 'title') {
       this.updateTitleCamera();
       this.wand.group.visible = false;
@@ -980,6 +1241,10 @@ export class PixelWashEngine {
       if (this.popups.length !== before) {
         this.hudDirty = true;
       }
+    }
+    if (this.stainHintExpiresAt > 0 && nowMs >= this.stainHintExpiresAt) {
+      this.stainHintExpiresAt = 0;
+      this.hudDirty = true;
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -1195,6 +1460,7 @@ export class PixelWashEngine {
     if (hits.length > 0) {
       const hit = hits[0];
       this.hasHit = true;
+      this.hitObject = hit.object;
       this.hitPoint.copy(hit.point);
       if (hit.face) {
         this.hitNormal
@@ -1206,12 +1472,19 @@ export class PixelWashEngine {
       }
       const distFromEye = this.camera.position.distanceTo(this.hitPoint);
       this.targetInRange = distFromEye <= nozzleCfg.range + 0.6;
+      const surfaceRef = { mesh: this.hitObject, normal: this.hitNormal };
       this.targetIsDirty =
-        this.targetInRange && this.arena.isDirtyAt(this.hitPoint.x, this.hitPoint.z);
+        this.targetInRange &&
+        this.arena.isDirtyAt(this.hitPoint.x, this.hitPoint.y, this.hitPoint.z, surfaceRef);
+      this.targetIsStain =
+        this.targetInRange &&
+        this.arena.isStainAt(this.hitPoint.x, this.hitPoint.y, this.hitPoint.z, surfaceRef);
     } else {
       this.hasHit = false;
+      this.hitObject = null;
       this.targetInRange = false;
       this.targetIsDirty = false;
+      this.targetIsStain = false;
     }
 
     const canSpray = this.isPointerDown && (this.pointerLocked || this.pointerLockFailed);
@@ -1255,36 +1528,58 @@ export class PixelWashEngine {
       this.waterConeMat.uniforms.uOpacity.value = this.nozzle === 'soap' ? 0.42 : 0.52;
 
       if (this.hasHit && this.targetInRange) {
-        this.spawnSplashParticles(this.hitPoint, this.hitNormal, this.nozzle === 'soap' ? 5 : 4);
+        // Fixed 30 Hz washing tick accumulator for identical wash speed at 30 / 60 / 144 fps
+        this.washAccum += dt;
+        const tickStrength = nozzleCfg.washStrength * WASH_STRENGTH_FACTOR;
+        const canRemoveStain = this.nozzle === 'fan15';
 
-        const gained = this.arena.paintWorldHit(
-          this.hitPoint.x,
-          this.hitPoint.z,
-          nozzleCfg.sprayRadiusPx,
-          nozzleCfg.washStrength * Math.min(1.2, dt * 20),
-        );
+        while (this.washAccum >= WASH_TICK_DT) {
+          this.washAccum -= WASH_TICK_DT;
+          this.spawnSplashParticles(this.hitPoint, this.hitNormal, this.nozzle === 'soap' ? 5 : 4);
 
-        if (gained > 0) {
-          this.scoreAccum += gained;
-          const threshold = this.nozzle === 'soap' ? 18 : 11;
-          if (this.scoreAccum >= threshold) {
-            const isBig = this.scoreAccum >= threshold * 1.9;
-            const pts = isBig ? 25 : 10;
-            this.score += pts;
-            this.scoreAccum = 0;
-            this.spawnSparklePopup(this.hitPoint, `+${pts}`, isBig ? '#facc15' : '#38bdf8');
-            this.audio.playSparkle(isBig);
+          const res = this.arena.paintWorldHit(
+            this.hitPoint.x,
+            this.hitPoint.y,
+            this.hitPoint.z,
+            nozzleCfg.sprayRadiusPx,
+            tickStrength,
+            canRemoveStain,
+            { mesh: this.hitObject, normal: this.hitNormal },
+          );
+
+          if (res.hitBlockedStain && !canRemoveStain && !this.stainHintShown) {
+            this.stainHintShown = true;
+            this.stainHintExpiresAt = performance.now() + 4800;
             this.hudDirty = true;
           }
 
-          const prog = this.arena.getProgress();
-          if (prog.cleanedPct >= REVEAL_THRESHOLD && this.mode === 'playing') {
-            this.triggerReveal();
+          if (res.gained > 0) {
+            this.scoreAccum += res.gained;
+            const threshold = this.nozzle === 'soap' ? 18 : 11;
+            if (this.scoreAccum >= threshold) {
+              const isBig = this.scoreAccum >= threshold * 1.9;
+              const pts = isBig ? 25 : 10;
+              this.score += pts;
+              this.scoreAccum = 0;
+              this.spawnSparklePopup(this.hitPoint, `+${pts}`, isBig ? '#facc15' : '#38bdf8');
+              this.audio.playSparkle(isBig);
+              this.hudDirty = true;
+            }
+
+            const prog = this.arena.getProgress();
+            if (prog.cleanedPct >= REVEAL_THRESHOLD && this.mode === 'playing') {
+              this.triggerReveal();
+              this.washAccum = 0;
+              break;
+            }
           }
         }
+      } else {
+        this.washAccum = 0;
       }
     } else {
       this.waterCone.visible = false;
+      this.washAccum = 0;
     }
   }
 
@@ -1293,15 +1588,30 @@ export class PixelWashEngine {
 
     const waveDuration = 1.15;
     const maxDiag = Math.hypot(this.arena.arenaW, this.arena.arenaD) + 12;
-    if (this.revealTimer < waveDuration) {
-      const wt = this.revealTimer / waveDuration;
-      const eased = 1 - Math.pow(1 - wt, 2.2);
-      this.arena.applyWaveReveal(eased * maxDiag, this.revealCenter.x, this.revealCenter.y);
-      if (wt > 0.92) {
-        this.arena.fillAllClean();
+    if (this.isPreviewReveal) {
+      // Preview mode sweeps visually using uniforms ONLY — never touches maskCanvas or coverage!
+      if (this.revealTimer < waveDuration) {
+        const wt = this.revealTimer / waveDuration;
+        const eased = 1 - Math.pow(1 - wt, 2.2);
+        this.arena.applyWaveReveal(eased * maxDiag, this.revealCenter.x, this.revealCenter.y);
+        if (wt > 0.92) {
+          this.arena.uniforms.uPreviewReveal.value = 1;
+        }
+      } else {
+        this.arena.uniforms.uWaveActive.value = 0;
+        this.arena.uniforms.uPreviewReveal.value = 1;
       }
     } else {
-      this.arena.fillAllClean();
+      if (this.revealTimer < waveDuration) {
+        const wt = this.revealTimer / waveDuration;
+        const eased = 1 - Math.pow(1 - wt, 2.2);
+        this.arena.applyWaveReveal(eased * maxDiag, this.revealCenter.x, this.revealCenter.y);
+        if (wt > 0.92) {
+          this.arena.fillAllClean();
+        }
+      } else {
+        this.arena.fillAllClean();
+      }
     }
 
     // Smooth crossfade to full-resolution original during zoom, or let player toggle post-reveal
@@ -1494,22 +1804,30 @@ export class PixelWashEngine {
     this.hudDirty = false;
 
     const stage = STAGE_PRESETS.find((s) => s.id === this.stageId) || STAGE_PRESETS[0];
-    const prog = this.arena ? this.arena.getProgress() : { cleanedPct: 0, imagePct: 0, blocksPct: 0 };
-    const effectiveClean = this.mode === 'revealed' ? 100 : prog.cleanedPct;
-    const stars = effectiveClean >= 90 ? 3 : effectiveClean >= 60 ? 2 : effectiveClean >= 30 ? 1 : 0;
+    const prog = this.arena
+      ? this.arena.getProgress()
+      : { cleanedPct: 0, imagePct: 0, blocksPct: 0, stainsPct: 0 };
+    const isWinReveal = (this.mode === 'revealed' || this.mode === 'revealing') && !this.isPreviewReveal;
+    const effectiveClean = isWinReveal && this.mode === 'revealed' ? 100 : prog.cleanedPct;
+    const stars = this.isPreviewReveal ? 0 : computeStarsForTime(this.elapsedSec);
+    const isSolved = this.isCustomImage || this.solvedStages.has(this.stageId);
+    const shownRevealName = isSolved ? (this.isCustomImage ? this.customImageName : stage.revealName) : `Stage ${stage.stageNumber}`;
 
     this.onHudUpdate({
       mode: this.mode,
       stageId: this.stageId,
       stageTitle: this.isCustomImage ? 'CUSTOM: MYSTERY BLOCKS' : stage.title,
-      revealName: this.isCustomImage ? this.customImageName : stage.revealName,
+      revealName: shownRevealName,
       isCustomImage: this.isCustomImage,
+      isPreviewReveal: this.isPreviewReveal,
+      solvedStages: Array.from(this.solvedStages),
       filterMode: this.filterMode,
       revealPreviewStyle: this.revealPreviewStyle,
       nozzle: this.nozzle,
       cleanedPct: Math.round(effectiveClean),
-      imagePct: Math.round(this.mode === 'revealed' ? 100 : prog.imagePct),
-      blocksPct: Math.round(this.mode === 'revealed' ? 100 : prog.blocksPct),
+      imagePct: Math.round(isWinReveal && this.mode === 'revealed' ? 100 : prog.imagePct),
+      blocksPct: Math.round(isWinReveal && this.mode === 'revealed' ? 100 : prog.blocksPct),
+      stainsPct: Math.round(isWinReveal && this.mode === 'revealed' ? 100 : prog.stainsPct),
       stars,
       score: this.score,
       elapsedSec: Math.floor(this.elapsedSec),
@@ -1517,11 +1835,15 @@ export class PixelWashEngine {
       isSpraying:
         this.isPointerDown &&
         this.mode === 'playing' &&
+        !this.confirmShuffleOpen &&
         (this.pointerLocked || this.pointerLockFailed),
       pointerLocked: this.pointerLocked,
       pointerLockFailed: this.pointerLockFailed,
       targetInRange: this.targetInRange,
       targetIsDirty: this.targetIsDirty,
+      targetIsStain: this.targetIsStain,
+      stainHintVisible: this.stainHintExpiresAt > nowMs && this.mode === 'playing',
+      confirmShuffleOpen: this.confirmShuffleOpen,
       mapSeed: this.arena ? this.arena.mapSeed : 1,
       arenaW: this.arena ? this.arena.arenaW : DEFAULT_ARENA_WIDTH,
       arenaD: this.arena ? this.arena.arenaD : DEFAULT_ARENA_DEPTH,

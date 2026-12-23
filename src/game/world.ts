@@ -4,6 +4,7 @@ import {
   DEFAULT_ARENA_DEPTH,
   DEFAULT_ARENA_WIDTH,
   MASK_SIZE,
+  STUBBORN_STAIN_RATIO,
   type BlockKind,
 } from './types';
 
@@ -31,6 +32,12 @@ export interface WashableUniforms {
   uOriginalMap: { value: THREE.Texture };
   uOriginalBlend: { value: number };
   uMaskMap: { value: THREE.CanvasTexture };
+  uFanMaskMap: { value: THREE.CanvasTexture };
+  uStainMap: { value: THREE.DataTexture };
+  uWallMaskMap: { value: THREE.CanvasTexture };
+  uWallFanMaskMap: { value: THREE.CanvasTexture };
+  uWallStainMap: { value: THREE.DataTexture };
+  uPreviewReveal: { value: number };
   uArenaW: { value: number };
   uArenaD: { value: number };
   uHalfW: { value: number };
@@ -40,6 +47,16 @@ export interface WashableUniforms {
   uWaveRadius: { value: number };
   uWaveCenter: { value: THREE.Vector2 };
   uRevealBoost: { value: number };
+}
+
+export interface PaintHitResult {
+  gained: number;
+  hitBlockedStain: boolean;
+}
+
+export interface HitSurfaceRef {
+  mesh?: THREE.Object3D | null;
+  normal?: THREE.Vector3 | null;
 }
 
 export interface WashableArena {
@@ -61,16 +78,80 @@ export interface WashableArena {
   rebuildLayout: (seed?: number) => number;
   paintWorldHit: (
     worldX: number,
+    worldY: number,
     worldZ: number,
     brushRadiusPx: number,
     strength: number,
-  ) => number;
-  isDirtyAt: (worldX: number, worldZ: number) => boolean;
+    canRemoveStain: boolean,
+    surface?: HitSurfaceRef,
+  ) => PaintHitResult;
+  isDirtyAt: (worldX: number, worldY: number, worldZ: number, surface?: HitSurfaceRef) => boolean;
+  isStainAt: (worldX: number, worldY: number, worldZ: number, surface?: HitSurfaceRef) => boolean;
   applyWaveReveal: (radiusWorld: number, centerX: number, centerZ: number) => void;
   fillAllClean: () => void;
   resetGrime: () => void;
-  getProgress: () => { cleanedPct: number; imagePct: number; blocksPct: number };
+  getProgress: () => {
+    cleanedPct: number;
+    imagePct: number;
+    blocksPct: number;
+    stainsPct: number;
+  };
   dispose: () => void;
+}
+
+type WallFaceDir = '+X' | '-X' | '+Z' | '-Z';
+
+interface WallFaceRecord {
+  dir: WallFaceDir;
+  blockSpec: ArenaBlockSpec;
+  w: number; // horizontal width in world meters
+  h: number; // vertical height in world meters
+  area: number; // w * h
+  // Atlas rect in canvas top-down pixel coordinates (interior, excluding padding)
+  px: number;
+  py: number;
+  pw: number;
+  ph: number;
+  // CPU coverage grid proportional to physical face dimensions
+  cols: number;
+  rows: number;
+  cellArea: number;
+  coverage: Float32Array;
+  stainMask: Uint8Array;
+  cleanedArea: number;
+  stainArea: number;
+  stainCleanedArea: number;
+}
+
+const WALL_ATLAS_SIZE = 1024;
+const WALL_ATLAS_PAD = 2;
+const WALL_COV_CELLS_PER_M = 4.5;
+
+function normalToWallDir(normal?: THREE.Vector3 | null): WallFaceDir | null {
+  if (!normal) return null;
+  if (Math.abs(normal.y) >= 0.5) return null;
+  if (Math.abs(normal.x) >= Math.abs(normal.z)) {
+    return normal.x >= 0 ? '+X' : '-X';
+  }
+  return normal.z >= 0 ? '+Z' : '-Z';
+}
+
+function worldPointToWallUv(
+  face: WallFaceRecord,
+  worldX: number,
+  worldY: number,
+  worldZ: number,
+): { u: number; v: number } {
+  const s = face.blockSpec;
+  const uRaw =
+    face.dir === '+X' || face.dir === '-X'
+      ? (worldZ - (s.z - s.d / 2)) / Math.max(0.001, s.d)
+      : (worldX - (s.x - s.w / 2)) / Math.max(0.001, s.w);
+  const vRaw = worldY / Math.max(0.001, s.h);
+  return {
+    u: Math.min(1, Math.max(0, uRaw)),
+    v: Math.min(1, Math.max(0, vRaw)),
+  };
 }
 
 /** Deterministic Mulberry32 PRNG for reproducible & shuffleable layouts */
@@ -298,13 +379,19 @@ function createWashableMaterial(
     metalness: 0.04,
   });
 
-  mat.customProgramCacheKey = () => (isFloor ? 'pixelwash-floor-v3' : 'pixelwash-block-v3');
+  mat.customProgramCacheKey = () => (isFloor ? 'pixelwash-floor-v5' : 'pixelwash-block-v5');
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uRevealMap = uniforms.uRevealMap;
     shader.uniforms.uOriginalMap = uniforms.uOriginalMap;
     shader.uniforms.uOriginalBlend = uniforms.uOriginalBlend;
     shader.uniforms.uMaskMap = uniforms.uMaskMap;
+    shader.uniforms.uFanMaskMap = uniforms.uFanMaskMap;
+    shader.uniforms.uStainMap = uniforms.uStainMap;
+    shader.uniforms.uWallMaskMap = uniforms.uWallMaskMap;
+    shader.uniforms.uWallFanMaskMap = uniforms.uWallFanMaskMap;
+    shader.uniforms.uWallStainMap = uniforms.uWallStainMap;
+    shader.uniforms.uPreviewReveal = uniforms.uPreviewReveal;
     shader.uniforms.uArenaW = uniforms.uArenaW;
     shader.uniforms.uArenaD = uniforms.uArenaD;
     shader.uniforms.uHalfW = uniforms.uHalfW;
@@ -316,12 +403,20 @@ function createWashableMaterial(
     shader.uniforms.uRevealBoost = uniforms.uRevealBoost;
 
     shader.vertexShader =
-      `varying vec3 vPwWorldPos;\nvarying vec3 vPwWorldNormal;\n` +
+      (isFloor
+        ? `varying vec3 vPwWorldPos;\nvarying vec3 vPwWorldNormal;\n`
+        : `attribute vec4 aWallUvRect;\nattribute vec2 aWallLocalUv;\nvarying vec3 vPwWorldPos;\nvarying vec3 vPwWorldNormal;\nvarying vec4 vPwWallRect;\nvarying vec2 vPwWallLocal;\n`) +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
-        `#include <begin_vertex>
-        vPwWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-        vPwWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
+        isFloor
+          ? `#include <begin_vertex>
+          vPwWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          vPwWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`
+          : `#include <begin_vertex>
+          vPwWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          vPwWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+          vPwWallRect = aWallUvRect;
+          vPwWallLocal = aWallLocalUv;`,
       );
 
     const fragHeader = `
@@ -329,6 +424,12 @@ function createWashableMaterial(
       uniform sampler2D uOriginalMap;
       uniform float uOriginalBlend;
       uniform sampler2D uMaskMap;
+      uniform sampler2D uFanMaskMap;
+      uniform sampler2D uStainMap;
+      uniform sampler2D uWallMaskMap;
+      uniform sampler2D uWallFanMaskMap;
+      uniform sampler2D uWallStainMap;
+      uniform float uPreviewReveal;
       uniform float uArenaW;
       uniform float uArenaD;
       uniform float uHalfW;
@@ -340,6 +441,7 @@ function createWashableMaterial(
       uniform float uRevealBoost;
       varying vec3 vPwWorldPos;
       varying vec3 vPwWorldNormal;
+      ${isFloor ? '' : 'varying vec4 vPwWallRect;\nvarying vec2 vPwWallLocal;'}
 
       float pwHash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -369,15 +471,44 @@ function createWashableMaterial(
     `;
 
     const mapReplace = `
+      // Planar top-down UVs for the hidden artwork (keeps overhead reveal exact)
       vec2 pUv = clamp(vec2(
         (vPwWorldPos.x + uHalfW) / uArenaW,
         1.0 - (vPwWorldPos.z + uHalfD) / uArenaD
       ), 0.001, 0.999);
 
-      float maskVal = texture2D(uMaskMap, pUv).r;
+      ${
+        isFloor
+          ? `
+        float rawStain = texture2D(uStainMap, pUv).r;
+        float normalMaskVal = texture2D(uMaskMap, pUv).r;
+        float fanMaskVal = texture2D(uFanMaskMap, pUv).r;
+      `
+          : `
+        // Vertical walls read their own atlas rectangle; rooftops keep reading top-down masks
+        float useWallMask = step(0.0001, vPwWallRect.z);
+        vec2 wallUv = clamp(vPwWallRect.xy + clamp(vPwWallLocal, 0.0, 1.0) * vPwWallRect.zw, 0.0005, 0.9995);
+        float rawStainTop = texture2D(uStainMap, pUv).r;
+        float normalMaskTop = texture2D(uMaskMap, pUv).r;
+        float fanMaskTop = texture2D(uFanMaskMap, pUv).r;
+        float rawStainWall = texture2D(uWallStainMap, wallUv).r;
+        float normalMaskWall = texture2D(uWallMaskMap, wallUv).r;
+        float fanMaskWall = texture2D(uWallFanMaskMap, wallUv).r;
+        float rawStain = mix(rawStainTop, rawStainWall, useWallMask);
+        float normalMaskVal = mix(normalMaskTop, normalMaskWall, useWallMask);
+        float fanMaskVal = mix(fanMaskTop, fanMaskWall, useWallMask);
+      `
+      }
+
+      float isStain = smoothstep(0.32, 0.68, rawStain);
+      float stainRim = smoothstep(0.18, 0.45, rawStain) * (1.0 - smoothstep(0.55, 0.85, rawStain));
+      float maskVal = mix(normalMaskVal, fanMaskVal, isStain);
 
       float waveDist = length(vPwWorldPos.xz - uWaveCenter);
-      float waveClean = uWaveActive * (1.0 - smoothstep(uWaveRadius - 1.2, uWaveRadius + 0.3, waveDist));
+      float waveClean = max(
+        uPreviewReveal,
+        uWaveActive * (1.0 - smoothstep(uWaveRadius - 1.2, uWaveRadius + 0.3, waveDist))
+      );
       float waveRing = uWaveActive * exp(-pow((waveDist - uWaveRadius) * 1.15, 2.0));
       float cleanFactor = clamp(max(maskVal, waveClean), 0.0, 1.0);
 
@@ -388,15 +519,26 @@ function createWashableMaterial(
 
       float isTop = step(0.5, abs(vPwWorldNormal.y));
       vec2 nCoord = isTop > 0.5 ? vPwWorldPos.xz : vec2(vPwWorldPos.x + vPwWorldPos.z, vPwWorldPos.y * 1.35);
-      float coarse = pwFbm(nCoord * 0.48 + 3.7);
-      float fine = pwFbm(nCoord * 2.15 + 11.2);
-      float moss = smoothstep(0.54, 0.78, pwFbm(nCoord * 0.65 - 2.4));
 
-      vec3 grimeDark = vec3(0.11, 0.12, 0.13);
-      vec3 grimeMid = vec3(0.24, 0.23, 0.21);
-      vec3 mossCol = vec3(0.16, 0.25, 0.14);
-      vec3 dirtyCol = mix(grimeDark, grimeMid, coarse * 0.7 + fine * 0.3);
-      dirtyCol = mix(dirtyCol, mossCol, moss * 0.52);
+      // Rich, darker, browner, blotchier grime for strong contrast with clean artwork
+      float blotch = smoothstep(0.28, 0.74, pwFbm(nCoord * 0.34 + 1.9));
+      float coarse = pwFbm(nCoord * 0.62 + 3.7);
+      float fine = pwFbm(nCoord * 2.45 + 11.2);
+      float mudPatch = smoothstep(0.46, 0.74, pwFbm(nCoord * 0.85 - 4.1));
+
+      vec3 grimeDeep = vec3(0.052, 0.036, 0.024);
+      vec3 grimeDark = vec3(0.112, 0.074, 0.044);
+      vec3 grimeMid  = vec3(0.215, 0.146, 0.088);
+      vec3 mudCol    = vec3(0.082, 0.054, 0.030);
+      vec3 dirtyCol  = mix(grimeDeep, grimeDark, coarse);
+      dirtyCol = mix(dirtyCol, grimeMid, blotch * 0.72 + fine * 0.28);
+      dirtyCol = mix(dirtyCol, mudCol, mudPatch * 0.68);
+
+      // Stubborn stains: clearly darker tar/soot patches removable only by 15° Fan
+      float stainGrain = pwFbm(nCoord * 2.8 + 7.4);
+      vec3 stainCol = mix(vec3(0.016, 0.014, 0.018), vec3(0.042, 0.034, 0.032), stainGrain);
+      dirtyCol = mix(dirtyCol, stainCol, isStain * 0.96);
+      dirtyCol *= 1.0 - stainRim * 0.42;
 
       float baseAo = mix(1.0, mix(0.76, 1.0, clamp(vPwWorldPos.y / 1.4, 0.0, 1.0)), 1.0 - uRevealBoost * 0.85);
       dirtyCol *= baseAo;
@@ -406,7 +548,7 @@ function createWashableMaterial(
           ? `
         vec2 tileGrid = abs(fract((vPwWorldPos.xz + vec2(uHalfW, uHalfD)) * 0.5 - 0.5) - 0.5);
         float grout = 1.0 - smoothstep(0.0, 0.032, min(tileGrid.x, tileGrid.y));
-        dirtyCol *= 1.0 - grout * 0.32;
+        dirtyCol *= 1.0 - grout * 0.34;
         revealCol *= 1.0 - grout * mix(0.09, 0.0, uRevealBoost);
       `
           : `
@@ -416,7 +558,7 @@ function createWashableMaterial(
       }
 
       float wetEdge = smoothstep(0.08, 0.42, cleanFactor) * (1.0 - smoothstep(0.58, 0.94, cleanFactor));
-      float foamNoise = pwNoise(vPwWorldPos.xz * 5.2 + uTime * 0.8);
+      float foamNoise = pwNoise(nCoord * 5.2 + uTime * 0.8);
       vec3 foamCol = vec3(0.88, 0.96, 1.0);
 
       vec3 finalAlbedo = mix(dirtyCol, revealCol, smoothstep(0.18, 0.82, cleanFactor));
@@ -432,8 +574,26 @@ function createWashableMaterial(
         (vPwWorldPos.x + uHalfW) / uArenaW,
         1.0 - (vPwWorldPos.z + uHalfD) / uArenaD
       ), 0.001, 0.999);
-      float rMask = max(texture2D(uMaskMap, rUv).r, uWaveActive);
-      roughnessFactor = mix(0.94, ${isFloor ? '0.46' : '0.40'}, rMask);
+      ${
+        isFloor
+          ? `
+        float rStain = smoothstep(0.32, 0.68, texture2D(uStainMap, rUv).r);
+        float rMaskRaw = mix(texture2D(uMaskMap, rUv).r, texture2D(uFanMaskMap, rUv).r, rStain);
+      `
+          : `
+        float rUseWall = step(0.0001, vPwWallRect.z);
+        vec2 rWallUv = clamp(vPwWallRect.xy + clamp(vPwWallLocal, 0.0, 1.0) * vPwWallRect.zw, 0.0005, 0.9995);
+        float rStainTop = smoothstep(0.32, 0.68, texture2D(uStainMap, rUv).r);
+        float rStainWall = smoothstep(0.32, 0.68, texture2D(uWallStainMap, rWallUv).r);
+        float rStain = mix(rStainTop, rStainWall, rUseWall);
+        float rMaskTop = mix(texture2D(uMaskMap, rUv).r, texture2D(uFanMaskMap, rUv).r, rStainTop);
+        float rMaskWall = mix(texture2D(uWallMaskMap, rWallUv).r, texture2D(uWallFanMaskMap, rWallUv).r, rStainWall);
+        float rMaskRaw = mix(rMaskTop, rMaskWall, rUseWall);
+      `
+      }
+      float rMask = max(rMaskRaw, max(uWaveActive, uPreviewReveal));
+      float dirtyRough = mix(0.95, 0.42, rStain); // oily sheen helps stubborn stains stand out
+      roughnessFactor = mix(dirtyRough, ${isFloor ? '0.46' : '0.40'}, rMask);
       roughnessFactor = mix(roughnessFactor, 0.88, uRevealBoost);
     `;
 
@@ -477,11 +637,86 @@ export function createWashableArena(
   maskTexture.wrapT = THREE.ClampToEdgeWrapping;
   maskTexture.needsUpdate = true;
 
+  // Dedicated mask canvas for stubborn stains (painted ONLY by 15° Fan)
+  const fanMaskCanvas = document.createElement('canvas');
+  fanMaskCanvas.width = MASK_SIZE;
+  fanMaskCanvas.height = MASK_SIZE;
+  const fanMaskCtx = fanMaskCanvas.getContext('2d')!;
+  fanMaskCtx.fillStyle = '#000000';
+  fanMaskCtx.fillRect(0, 0, MASK_SIZE, MASK_SIZE);
+
+  let fanMaskTexture = new THREE.CanvasTexture(fanMaskCanvas);
+  fanMaskTexture.colorSpace = THREE.NoColorSpace;
+  fanMaskTexture.wrapS = THREE.ClampToEdgeWrapping;
+  fanMaskTexture.wrapT = THREE.ClampToEdgeWrapping;
+  fanMaskTexture.needsUpdate = true;
+
+  // Stubborn stain DataTexture with flipY=false and inverted row write for universal GPU alignment
+  const stainData = new Uint8Array(COVERAGE_RES * COVERAGE_RES * 4);
+  const stainTexture = new THREE.DataTexture(stainData, COVERAGE_RES, COVERAGE_RES, THREE.RGBAFormat);
+  stainTexture.colorSpace = THREE.NoColorSpace;
+  stainTexture.minFilter = THREE.LinearFilter;
+  stainTexture.magFilter = THREE.LinearFilter;
+  stainTexture.wrapS = THREE.ClampToEdgeWrapping;
+  stainTexture.wrapT = THREE.ClampToEdgeWrapping;
+  stainTexture.flipY = false;
+  stainTexture.needsUpdate = true;
+
+  // Shared atlas mask canvases for all vertical block faces (each face gets its own clipped tile)
+  const wallMaskCanvas = document.createElement('canvas');
+  wallMaskCanvas.width = WALL_ATLAS_SIZE;
+  wallMaskCanvas.height = WALL_ATLAS_SIZE;
+  const wallMaskCtx = wallMaskCanvas.getContext('2d')!;
+  wallMaskCtx.fillStyle = '#000000';
+  wallMaskCtx.fillRect(0, 0, WALL_ATLAS_SIZE, WALL_ATLAS_SIZE);
+
+  const wallMaskTexture = new THREE.CanvasTexture(wallMaskCanvas);
+  wallMaskTexture.colorSpace = THREE.NoColorSpace;
+  wallMaskTexture.wrapS = THREE.ClampToEdgeWrapping;
+  wallMaskTexture.wrapT = THREE.ClampToEdgeWrapping;
+  wallMaskTexture.needsUpdate = true;
+
+  const wallFanMaskCanvas = document.createElement('canvas');
+  wallFanMaskCanvas.width = WALL_ATLAS_SIZE;
+  wallFanMaskCanvas.height = WALL_ATLAS_SIZE;
+  const wallFanMaskCtx = wallFanMaskCanvas.getContext('2d')!;
+  wallFanMaskCtx.fillStyle = '#000000';
+  wallFanMaskCtx.fillRect(0, 0, WALL_ATLAS_SIZE, WALL_ATLAS_SIZE);
+
+  const wallFanMaskTexture = new THREE.CanvasTexture(wallFanMaskCanvas);
+  wallFanMaskTexture.colorSpace = THREE.NoColorSpace;
+  wallFanMaskTexture.wrapS = THREE.ClampToEdgeWrapping;
+  wallFanMaskTexture.wrapT = THREE.ClampToEdgeWrapping;
+  wallFanMaskTexture.needsUpdate = true;
+
+  // Wall stubborn stain DataTexture (512x512, flipY=false with inverted row writes for exact alignment)
+  const WALL_STAIN_SIZE = 512;
+  const wallStainData = new Uint8Array(WALL_STAIN_SIZE * WALL_STAIN_SIZE * 4);
+  const wallStainTexture = new THREE.DataTexture(
+    wallStainData,
+    WALL_STAIN_SIZE,
+    WALL_STAIN_SIZE,
+    THREE.RGBAFormat,
+  );
+  wallStainTexture.colorSpace = THREE.NoColorSpace;
+  wallStainTexture.minFilter = THREE.LinearFilter;
+  wallStainTexture.magFilter = THREE.LinearFilter;
+  wallStainTexture.wrapS = THREE.ClampToEdgeWrapping;
+  wallStainTexture.wrapT = THREE.ClampToEdgeWrapping;
+  wallStainTexture.flipY = false;
+  wallStainTexture.needsUpdate = true;
+
   const uniforms: WashableUniforms = {
     uRevealMap: { value: initialRevealTexture },
     uOriginalMap: { value: initialOriginalTexture },
     uOriginalBlend: { value: 0 },
     uMaskMap: { value: maskTexture },
+    uFanMaskMap: { value: fanMaskTexture },
+    uStainMap: { value: stainTexture },
+    uWallMaskMap: { value: wallMaskTexture },
+    uWallFanMaskMap: { value: wallFanMaskTexture },
+    uWallStainMap: { value: wallStainTexture },
+    uPreviewReveal: { value: 0 },
     uArenaW: { value: currentW },
     uArenaD: { value: currentD },
     uHalfW: { value: currentHalfW },
@@ -505,11 +740,23 @@ export function createWashableArena(
 
   const coverage = new Float32Array(COVERAGE_RES * COVERAGE_RES);
   const blockMask = new Uint8Array(COVERAGE_RES * COVERAGE_RES);
+  const stainMask = new Uint8Array(COVERAGE_RES * COVERAGE_RES);
   let blockCellCount = 0;
+  let stainCellCount = 0;
   let totalCleaned = 0;
   let totalBlockCleaned = 0;
+  let totalStainCleaned = 0;
   const totalCells = COVERAGE_RES * COVERAGE_RES;
   let currentSeed = initialSeed;
+
+  // Per-block vertical wall face registry & area totals
+  const blockFacesMap = new Map<THREE.Object3D, Record<WallFaceDir, WallFaceRecord>>();
+  const allWallFaces: WallFaceRecord[] = [];
+  let totalWallArea = 0;
+  let totalWallCleanedArea = 0;
+  let totalWallStainArea = 0;
+  let totalWallStainCleanedArea = 0;
+  let wallPxPerMeter = 40;
 
   const resizeMaskForDimensions = (w: number, d: number): void => {
     // Keep longer edge at MASK_SIZE so water spray circles stay 100% round in world space
@@ -526,6 +773,308 @@ export function createWashableArena(
     maskTexture.wrapT = THREE.ClampToEdgeWrapping;
     uniforms.uMaskMap.value = maskTexture;
     oldTex.dispose();
+
+    fanMaskCanvas.width = mw;
+    fanMaskCanvas.height = md;
+    const oldFanTex = fanMaskTexture;
+    fanMaskTexture = new THREE.CanvasTexture(fanMaskCanvas);
+    fanMaskTexture.colorSpace = THREE.NoColorSpace;
+    fanMaskTexture.wrapS = THREE.ClampToEdgeWrapping;
+    fanMaskTexture.wrapT = THREE.ClampToEdgeWrapping;
+    uniforms.uFanMaskMap.value = fanMaskTexture;
+    oldFanTex.dispose();
+  };
+
+  /** Generates blotchy organic stubborn stain patches covering ~15% of the arena */
+  const rebuildStubbornStains = (seed: number): void => {
+    const rng = createRng(seed ^ 0x9e3779b9);
+    const field = new Float32Array(totalCells);
+
+    // Layer 7–10 organic elliptical stain clusters scattered across the arena
+    const blobCount = 7 + Math.floor(rng() * 4);
+    const splashX = -currentHalfW + 4.9;
+    const splashZ = currentHalfD - 4.4;
+
+    const blobs: Array<{
+      x: number;
+      z: number;
+      rx: number;
+      rz: number;
+      rotCos: number;
+      rotSin: number;
+      weight: number;
+    }> = [];
+
+    for (let i = 0; i < blobCount; i++) {
+      let bx = 0;
+      let bz = 0;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        bx = -currentHalfW + 2.2 + rng() * Math.max(2, currentW - 4.4);
+        bz = -currentHalfD + 2.2 + rng() * Math.max(2, currentD - 4.4);
+        const dx = bx - splashX;
+        const dz = bz - splashZ;
+        if (dx * dx + dz * dz > 18) break;
+      }
+      const angle = rng() * Math.PI;
+      blobs.push({
+        x: bx,
+        z: bz,
+        rx: 1.7 + rng() * 2.1,
+        rz: 1.4 + rng() * 2.0,
+        rotCos: Math.cos(angle),
+        rotSin: Math.sin(angle),
+        weight: 0.75 + rng() * 0.55,
+      });
+    }
+
+    // Small phase offsets for organic wobble so edges aren't smooth ovals
+    const p1 = rng() * 10;
+    const p2 = rng() * 10;
+    const scores: number[] = [];
+
+    for (let z = 0; z < COVERAGE_RES; z++) {
+      const wz = (z + 0.5) / COVERAGE_RES * currentD - currentHalfD;
+      for (let x = 0; x < COVERAGE_RES; x++) {
+        const wx = (x + 0.5) / COVERAGE_RES * currentW - currentHalfW;
+        const idx = z * COVERAGE_RES + x;
+
+        // Keep starter splash spot clean of stubborn stains
+        const sdx = wx - splashX;
+        const sdz = wz - splashZ;
+        if (sdx * sdx + sdz * sdz < 11.5) {
+          field[idx] = -1;
+          continue;
+        }
+
+        let val = 0;
+        for (const b of blobs) {
+          const lx = wx - b.x;
+          const lz = wz - b.z;
+          const rx = (lx * b.rotCos - lz * b.rotSin) / b.rx;
+          const rz = (lx * b.rotSin + lz * b.rotCos) / b.rz;
+          const d2 = rx * rx + rz * rz;
+          if (d2 < 2.2) {
+            val += Math.exp(-d2 * 1.45) * b.weight;
+          }
+        }
+
+        // Add subtle multi-frequency wobble for natural blotchy silhouette
+        const wob =
+          Math.sin(wx * 0.75 + p1) * Math.cos(wz * 0.68 + p2) * 0.12 +
+          Math.sin(wx * 1.7 - wz * 1.4 + p2) * 0.06;
+        const finalVal = val + wob;
+        field[idx] = finalVal;
+        scores.push(finalVal);
+      }
+    }
+
+    // Pick exact threshold so ~STUBBORN_STAIN_RATIO (15%) of total cells are stubborn stains
+    scores.sort((a, b) => b - a);
+    const targetCount = Math.min(scores.length, Math.round(totalCells * STUBBORN_STAIN_RATIO));
+    const threshold = targetCount > 0 ? scores[targetCount - 1] : 999;
+
+    stainMask.fill(0);
+    stainCellCount = 0;
+    for (let z = 0; z < COVERAGE_RES; z++) {
+      const flipZ = COVERAGE_RES - 1 - z;
+      for (let x = 0; x < COVERAGE_RES; x++) {
+        const i = z * COVERAGE_RES + x;
+        const isStain = field[i] >= threshold && field[i] > -0.5;
+        if (isStain) {
+          stainMask[i] = 1;
+          stainCellCount++;
+        }
+        const p = (flipZ * COVERAGE_RES + x) * 4;
+        const v = isStain ? 255 : 0;
+        stainData[p] = v;
+        stainData[p + 1] = v;
+        stainData[p + 2] = v;
+        stainData[p + 3] = 255;
+      }
+    }
+    stainTexture.needsUpdate = true;
+  };
+
+  /** Shelf-packs all vertical wall faces into the shared atlas with uniform world-space texel density */
+  const packWallFaces = (faces: WallFaceRecord[]): number => {
+    const sorted = [...faces].sort((a, b) => b.h - a.h || b.w - a.w);
+    const tryPack = (pxPerM: number): boolean => {
+      let cx = WALL_ATLAS_PAD;
+      let cy = WALL_ATLAS_PAD;
+      let rowH = 0;
+      for (const f of sorted) {
+        const pw = Math.max(8, Math.round(f.w * pxPerM));
+        const ph = Math.max(8, Math.round(f.h * pxPerM));
+        if (pw + WALL_ATLAS_PAD * 2 > WALL_ATLAS_SIZE) return false;
+        if (cx + pw + WALL_ATLAS_PAD > WALL_ATLAS_SIZE) {
+          cx = WALL_ATLAS_PAD;
+          cy += rowH + WALL_ATLAS_PAD;
+          rowH = 0;
+        }
+        if (cy + ph + WALL_ATLAS_PAD > WALL_ATLAS_SIZE) return false;
+        f.px = cx;
+        f.py = cy;
+        f.pw = pw;
+        f.ph = ph;
+        cx += pw + WALL_ATLAS_PAD;
+        if (ph > rowH) rowH = ph;
+      }
+      return true;
+    };
+
+    // Binary search largest uniform px/m scale so sprays stay perfectly round on every wall face
+    let lo = 12;
+    let hi = 96;
+    let best = 12;
+    for (let i = 0; i < 12; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (tryPack(mid)) {
+        best = mid;
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    tryPack(best);
+    return best;
+  };
+
+  /** Generates blotchy organic stubborn stains covering ~15% of total vertical wall area */
+  const rebuildWallStains = (seed: number): void => {
+    const rng = createRng(seed ^ 0x51a7b3c1);
+    wallStainData.fill(0);
+    // Default alpha=255
+    for (let i = 3; i < wallStainData.length; i += 4) {
+      wallStainData[i] = 255;
+    }
+
+    const candidates: Array<{ face: WallFaceRecord; idx: number; score: number }> = [];
+    totalWallStainArea = 0;
+    totalWallStainCleanedArea = 0;
+
+    for (const f of allWallFaces) {
+      f.stainMask.fill(0);
+      f.stainArea = 0;
+      f.stainCleanedArea = 0;
+
+      const phaseA = rng() * 10;
+      const phaseB = rng() * 10;
+      const blobU = 0.25 + rng() * 0.5;
+      const blobV = 0.2 + rng() * 0.6;
+      const blobRad = 0.34 + rng() * 0.3;
+
+      for (let r = 0; r < f.rows; r++) {
+        const v = (r + 0.5) / f.rows;
+        for (let c = 0; c < f.cols; c++) {
+          const u = (c + 0.5) / f.cols;
+          const idx = r * f.cols + c;
+          const du = (u - blobU) / blobRad;
+          const dv = (v - blobV) / blobRad;
+          const wob =
+            Math.sin(u * f.w * 2.1 + phaseA) * Math.cos(v * f.h * 2.4 + phaseB) * 0.32 +
+            Math.sin((u * f.w - v * f.h) * 3.1 + phaseB) * 0.14;
+          const score = Math.exp(-(du * du + dv * dv) * 1.15) + wob;
+          candidates.push({ face: f, idx, score });
+        }
+      }
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    const targetArea = totalWallArea * STUBBORN_STAIN_RATIO;
+    let accumArea = 0;
+    for (const cand of candidates) {
+      if (accumArea >= targetArea) break;
+      cand.face.stainMask[cand.idx] = 1;
+      cand.face.stainArea += cand.face.cellArea;
+      accumArea += cand.face.cellArea;
+      totalWallStainArea += cand.face.cellArea;
+    }
+
+    // Bake each face's stainMask into wallStainData (flipY=false, inverted row index)
+    const scale = WALL_STAIN_SIZE / WALL_ATLAS_SIZE;
+    for (const f of allWallFaces) {
+      const sx0 = Math.max(0, Math.floor(f.px * scale));
+      const sy0 = Math.max(0, Math.floor(f.py * scale));
+      const sx1 = Math.min(WALL_STAIN_SIZE - 1, Math.ceil((f.px + f.pw) * scale));
+      const sy1 = Math.min(WALL_STAIN_SIZE - 1, Math.ceil((f.py + f.ph) * scale));
+      const sw = Math.max(1, sx1 - sx0);
+      const sh = Math.max(1, sy1 - sy0);
+
+      for (let py = sy0; py <= sy1; py++) {
+        const localV = 1 - Math.min(1, Math.max(0, (py - sy0) / sh));
+        const r = Math.min(f.rows - 1, Math.floor(localV * f.rows));
+        const flipY = WALL_STAIN_SIZE - 1 - py;
+        for (let px = sx0; px <= sx1; px++) {
+          const localU = Math.min(1, Math.max(0, (px - sx0) / sw));
+          const c = Math.min(f.cols - 1, Math.floor(localU * f.cols));
+          const val = f.stainMask[r * f.cols + c] === 1 ? 255 : 0;
+          const p = (flipY * WALL_STAIN_SIZE + px) * 4;
+          wallStainData[p] = val;
+          wallStainData[p + 1] = val;
+          wallStainData[p + 2] = val;
+          wallStainData[p + 3] = 255;
+        }
+      }
+    }
+    wallStainTexture.needsUpdate = true;
+  };
+
+  /** Writes per-vertex aWallUvRect & aWallLocalUv attributes onto a BoxGeometry */
+  const assignWallAtlasAttributes = (
+    geo: THREE.BoxGeometry,
+    spec: ArenaBlockSpec,
+    faces: Record<WallFaceDir, WallFaceRecord>,
+  ): void => {
+    const pos = geo.attributes.position;
+    const norm = geo.attributes.normal;
+    const vertCount = pos.count;
+    const rectArr = new Float32Array(vertCount * 4);
+    const localArr = new Float32Array(vertCount * 2);
+
+    const minX = spec.x - spec.w / 2;
+    const minZ = spec.z - spec.d / 2;
+
+    for (let i = 0; i < vertCount; i++) {
+      const nx = norm.getX(i);
+      const ny = norm.getY(i);
+      const nz = norm.getZ(i);
+
+      if (Math.abs(ny) >= 0.5) {
+        // Horizontal rooftop / bottom face: zSpan=0 signals shader to use top-down mask
+        rectArr[i * 4 + 2] = 0;
+        continue;
+      }
+
+      const dir: WallFaceDir =
+        Math.abs(nx) >= Math.abs(nz) ? (nx >= 0 ? '+X' : '-X') : nz >= 0 ? '+Z' : '-Z';
+      const f = faces[dir];
+
+      // Convert canvas top-down pixel rect to GL bottom-up UV rect (half-texel inset)
+      const u0 = (f.px + 0.5) / WALL_ATLAS_SIZE;
+      const uSpan = Math.max(0.0001, (f.pw - 1) / WALL_ATLAS_SIZE);
+      const v0 = 1 - (f.py + f.ph - 0.5) / WALL_ATLAS_SIZE;
+      const vSpan = Math.max(0.0001, (f.ph - 1) / WALL_ATLAS_SIZE);
+
+      rectArr[i * 4] = u0;
+      rectArr[i * 4 + 1] = v0;
+      rectArr[i * 4 + 2] = uSpan;
+      rectArr[i * 4 + 3] = vSpan;
+
+      const wx = pos.getX(i) + spec.x;
+      const wy = pos.getY(i) + spec.h / 2;
+      const wz = pos.getZ(i) + spec.z;
+
+      const lu =
+        dir === '+X' || dir === '-X'
+          ? (wz - minZ) / Math.max(0.001, spec.d)
+          : (wx - minX) / Math.max(0.001, spec.w);
+      const lv = wy / Math.max(0.001, spec.h);
+      localArr[i * 2] = Math.min(1, Math.max(0, lu));
+      localArr[i * 2 + 1] = Math.min(1, Math.max(0, lv));
+    }
+
+    geo.setAttribute('aWallUvRect', new THREE.BufferAttribute(rectArr, 4));
+    geo.setAttribute('aWallLocalUv', new THREE.BufferAttribute(localArr, 2));
   };
 
   const rebuildLayout = (seed?: number): number => {
@@ -547,8 +1096,49 @@ export function createWashableArena(
     colliders.length = 0;
     blockMask.fill(0);
     blockCellCount = 0;
+    blockFacesMap.clear();
+    allWallFaces.length = 0;
+    totalWallArea = 0;
 
     const specs = generateRandomBlockSpecs(currentSeed, currentW, currentD);
+    const pendingBlocks: Array<{
+      spec: ArenaBlockSpec;
+      mesh: THREE.Mesh;
+      geo: THREE.BoxGeometry;
+      faces: Record<WallFaceDir, WallFaceRecord>;
+    }> = [];
+
+    const makeFace = (spec: ArenaBlockSpec, dir: WallFaceDir): WallFaceRecord => {
+      const w = dir === '+X' || dir === '-X' ? spec.d : spec.w;
+      const h = spec.h;
+      const area = w * h;
+      const cols = Math.min(24, Math.max(4, Math.round(w * WALL_COV_CELLS_PER_M)));
+      const rows = Math.min(20, Math.max(4, Math.round(h * WALL_COV_CELLS_PER_M)));
+      const cellArea = area / (cols * rows);
+      const rec: WallFaceRecord = {
+        dir,
+        blockSpec: spec,
+        w,
+        h,
+        area,
+        px: 0,
+        py: 0,
+        pw: 8,
+        ph: 8,
+        cols,
+        rows,
+        cellArea,
+        coverage: new Float32Array(cols * rows),
+        stainMask: new Uint8Array(cols * rows),
+        cleanedArea: 0,
+        stainArea: 0,
+        stainCleanedArea: 0,
+      };
+      allWallFaces.push(rec);
+      totalWallArea += area;
+      return rec;
+    };
+
     for (const s of specs) {
       const geo = new THREE.BoxGeometry(s.w, s.h, s.d);
       const mesh = new THREE.Mesh(geo, blockMat);
@@ -558,6 +1148,15 @@ export function createWashableArena(
       mesh.name = `block-${s.id}`;
       blocksGroup.add(mesh);
       washMeshes.push(mesh);
+
+      const faces: Record<WallFaceDir, WallFaceRecord> = {
+        '+X': makeFace(s, '+X'),
+        '-X': makeFace(s, '-X'),
+        '+Z': makeFace(s, '+Z'),
+        '-Z': makeFace(s, '-Z'),
+      };
+      blockFacesMap.set(mesh, faces);
+      pendingBlocks.push({ spec: s, mesh, geo, faces });
 
       const minX = s.x - s.w / 2;
       const maxX = s.x + s.w / 2;
@@ -593,6 +1192,13 @@ export function createWashableArena(
       }
     }
 
+    wallPxPerMeter = packWallFaces(allWallFaces);
+    for (const pb of pendingBlocks) {
+      assignWallAtlasAttributes(pb.geo, pb.spec, pb.faces);
+    }
+
+    rebuildStubbornStains(currentSeed);
+    rebuildWallStains(currentSeed);
     resetGrime();
     return currentSeed;
   };
@@ -620,44 +1226,174 @@ export function createWashableArena(
     maskCtx.fillStyle = '#000000';
     maskCtx.fillRect(0, 0, maskCanvas.width, maskCanvas.height);
     maskTexture.needsUpdate = true;
+    fanMaskCtx.fillStyle = '#000000';
+    fanMaskCtx.fillRect(0, 0, fanMaskCanvas.width, fanMaskCanvas.height);
+    fanMaskTexture.needsUpdate = true;
+
+    wallMaskCtx.fillStyle = '#000000';
+    wallMaskCtx.fillRect(0, 0, WALL_ATLAS_SIZE, WALL_ATLAS_SIZE);
+    wallMaskTexture.needsUpdate = true;
+    wallFanMaskCtx.fillStyle = '#000000';
+    wallFanMaskCtx.fillRect(0, 0, WALL_ATLAS_SIZE, WALL_ATLAS_SIZE);
+    wallFanMaskTexture.needsUpdate = true;
+
     coverage.fill(0);
     totalCleaned = 0;
     totalBlockCleaned = 0;
+    totalStainCleaned = 0;
+
+    for (const f of allWallFaces) {
+      f.coverage.fill(0);
+      f.cleanedArea = 0;
+      f.stainCleanedArea = 0;
+    }
+    totalWallCleanedArea = 0;
+    totalWallStainCleanedArea = 0;
+
     uniforms.uWaveActive.value = 0;
     uniforms.uWaveRadius.value = 0;
+    uniforms.uPreviewReveal.value = 0;
     uniforms.uRevealBoost.value = 0;
     uniforms.uOriginalBlend.value = 0;
   };
 
+  const paintCanvasBrush = (
+    ctx: CanvasRenderingContext2D,
+    tex: THREE.CanvasTexture,
+    cx: number,
+    cy: number,
+    rPx: number,
+    alpha: number,
+    clipRect?: { x: number; y: number; w: number; h: number },
+  ): void => {
+    if (clipRect) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(clipRect.x, clipRect.y, clipRect.w, clipRect.h);
+      ctx.clip();
+    }
+    const grad = ctx.createRadialGradient(cx, cy, rPx * 0.14, cx, cy, rPx);
+    grad.addColorStop(0, `rgba(255,255,255,${alpha.toFixed(3)})`);
+    grad.addColorStop(0.58, `rgba(255,255,255,${(alpha * 0.85).toFixed(3)})`);
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+    ctx.fill();
+    if (clipRect) {
+      ctx.restore();
+    }
+    tex.needsUpdate = true;
+  };
+
+  const resolveWallFace = (surface?: HitSurfaceRef): WallFaceRecord | null => {
+    if (!surface?.mesh || !surface?.normal) return null;
+    const faces = blockFacesMap.get(surface.mesh);
+    if (!faces) return null;
+    const dir = normalToWallDir(surface.normal);
+    if (!dir) return null;
+    return faces[dir];
+  };
+
   const paintWorldHit = (
     worldX: number,
+    worldY: number,
     worldZ: number,
     brushRadiusPx: number,
     strength: number,
-  ): number => {
-    // Scale brush uniformly by world units per mask pixel so sprays stay circular
-    const mw = maskCanvas.width;
-    const md = maskCanvas.height;
+    canRemoveStain: boolean,
+    surface?: HitSurfaceRef,
+  ): PaintHitResult => {
+    // No 0.22 minimum clamp: exact fixed-tick strength controls wash rate
+    const alpha = Math.min(1, Math.max(0, strength));
+    if (alpha <= 0) {
+      return { gained: 0, hitBlockedStain: false };
+    }
+
     const longDim = Math.max(currentW, currentD);
     const radiusWorld = (brushRadiusPx / MASK_SIZE) * longDim;
+
+    // 1) Independent vertical block wall face hit
+    const wallFace = resolveWallFace(surface);
+    if (wallFace) {
+      const { u, v } = worldPointToWallUv(wallFace, worldX, worldY, worldZ);
+      const cx = wallFace.px + u * wallFace.pw;
+      const cy = wallFace.py + (1 - v) * wallFace.ph;
+      const rPx = Math.max(2, radiusWorld * wallPxPerMeter);
+      const clip = { x: wallFace.px, y: wallFace.py, w: wallFace.pw, h: wallFace.ph };
+
+      paintCanvasBrush(wallMaskCtx, wallMaskTexture, cx, cy, rPx, alpha, clip);
+      if (canRemoveStain) {
+        paintCanvasBrush(wallFanMaskCtx, wallFanMaskTexture, cx, cy, rPx, alpha, clip);
+      }
+
+      const gx = u * wallFace.cols;
+      const gz = v * wallFace.rows;
+      const grx = (radiusWorld / Math.max(0.001, wallFace.w)) * wallFace.cols;
+      const grz = (radiusWorld / Math.max(0.001, wallFace.h)) * wallFace.rows;
+      const x0 = Math.max(0, Math.floor(gx - grx));
+      const x1 = Math.min(wallFace.cols - 1, Math.ceil(gx + grx));
+      const z0 = Math.max(0, Math.floor(gz - grz));
+      const z1 = Math.min(wallFace.rows - 1, Math.ceil(gz + grz));
+
+      let gained = 0;
+      let hitBlockedStain = false;
+      const topCellArea = (currentW * currentD) / totalCells;
+
+      for (let r = z0; r <= z1; r++) {
+        for (let c = x0; c <= x1; c++) {
+          const du = (c + 0.5 - gx) / grx;
+          const dv = (r + 0.5 - gz) / grz;
+          const d2 = du * du + dv * dv;
+          if (d2 >= 1) continue;
+
+          const idx = r * wallFace.cols + c;
+          const prev = wallFace.coverage[idx];
+          if (prev >= 0.995) continue;
+
+          const isStain = wallFace.stainMask[idx] === 1;
+          if (isStain && !canRemoveStain) {
+            hitBlockedStain = true;
+            continue;
+          }
+
+          const distNorm = Math.sqrt(d2);
+          const falloff = distNorm < 0.25 ? 1 : 1 - (distNorm - 0.25) / 0.75;
+          const next = Math.min(1, prev + alpha * falloff * 0.95);
+          const delta = next - prev;
+          if (delta > 0.001) {
+            wallFace.coverage[idx] = next;
+            const deltaArea = delta * wallFace.cellArea;
+            wallFace.cleanedArea += deltaArea;
+            totalWallCleanedArea += deltaArea;
+            if (isStain) {
+              wallFace.stainCleanedArea += deltaArea;
+              totalWallStainCleanedArea += deltaArea;
+            }
+            // Express score gain in the same cell-equivalent units as top-down washing
+            gained += deltaArea / topCellArea;
+          }
+        }
+      }
+
+      return { gained, hitBlockedStain };
+    }
+
+    // 2) Horizontal floor / rooftop hit (existing top-down mask for overhead reveal)
+    const mw = maskCanvas.width;
+    const md = maskCanvas.height;
     const rPx = (radiusWorld / currentW) * mw; // equals (radiusWorld / currentD) * md
 
     const cx = ((worldX + currentHalfW) / currentW) * mw;
     const cy = ((worldZ + currentHalfD) / currentD) * md;
     if (cx < -rPx || cx > mw + rPx || cy < -rPx || cy > md + rPx) {
-      return 0;
+      return { gained: 0, hitBlockedStain: false };
     }
 
-    const grad = maskCtx.createRadialGradient(cx, cy, rPx * 0.14, cx, cy, rPx);
-    const alpha = Math.min(1, Math.max(0.22, strength));
-    grad.addColorStop(0, `rgba(255,255,255,${alpha.toFixed(3)})`);
-    grad.addColorStop(0.58, `rgba(255,255,255,${(alpha * 0.85).toFixed(3)})`);
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    maskCtx.fillStyle = grad;
-    maskCtx.beginPath();
-    maskCtx.arc(cx, cy, rPx, 0, Math.PI * 2);
-    maskCtx.fill();
-    maskTexture.needsUpdate = true;
+    paintCanvasBrush(maskCtx, maskTexture, cx, cy, rPx, alpha);
+    if (canRemoveStain) {
+      paintCanvasBrush(fanMaskCtx, fanMaskTexture, cx, cy, rPx, alpha);
+    }
 
     const gx = ((worldX + currentHalfW) / currentW) * COVERAGE_RES;
     const gz = ((worldZ + currentHalfD) / currentD) * COVERAGE_RES;
@@ -669,17 +1405,26 @@ export function createWashableArena(
     const z1 = Math.min(COVERAGE_RES - 1, Math.ceil(gz + grz));
 
     let gained = 0;
+    let hitBlockedStain = false;
     for (let z = z0; z <= z1; z++) {
       for (let x = x0; x <= x1; x++) {
         const dx = (x + 0.5 - gx) / grx;
         const dz = (z + 0.5 - gz) / grz;
         const d2 = dx * dx + dz * dz;
         if (d2 >= 1) continue;
-        const distNorm = Math.sqrt(d2);
-        const falloff = distNorm < 0.25 ? 1 : 1 - (distNorm - 0.25) / 0.75;
+
         const idx = z * COVERAGE_RES + x;
         const prev = coverage[idx];
         if (prev >= 0.995) continue;
+
+        const isStain = stainMask[idx] === 1;
+        if (isStain && !canRemoveStain) {
+          hitBlockedStain = true;
+          continue;
+        }
+
+        const distNorm = Math.sqrt(d2);
+        const falloff = distNorm < 0.25 ? 1 : 1 - (distNorm - 0.25) / 0.75;
         const next = Math.min(1, prev + alpha * falloff * 0.95);
         const delta = next - prev;
         if (delta > 0.001) {
@@ -689,18 +1434,54 @@ export function createWashableArena(
           if (blockMask[idx] === 1) {
             totalBlockCleaned += delta;
           }
+          if (isStain) {
+            totalStainCleaned += delta;
+          }
         }
       }
     }
 
-    return gained;
+    return { gained, hitBlockedStain };
   };
 
-  const isDirtyAt = (worldX: number, worldZ: number): boolean => {
+  const isDirtyAt = (
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    surface?: HitSurfaceRef,
+  ): boolean => {
+    const wallFace = resolveWallFace(surface);
+    if (wallFace) {
+      const { u, v } = worldPointToWallUv(wallFace, worldX, worldY, worldZ);
+      const c = Math.min(wallFace.cols - 1, Math.floor(u * wallFace.cols));
+      const r = Math.min(wallFace.rows - 1, Math.floor(v * wallFace.rows));
+      return wallFace.coverage[r * wallFace.cols + c] < 0.92;
+    }
     const gx = Math.floor(((worldX + currentHalfW) / currentW) * COVERAGE_RES);
     const gz = Math.floor(((worldZ + currentHalfD) / currentD) * COVERAGE_RES);
     if (gx < 0 || gx >= COVERAGE_RES || gz < 0 || gz >= COVERAGE_RES) return false;
     return coverage[gz * COVERAGE_RES + gx] < 0.92;
+  };
+
+  const isStainAt = (
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    surface?: HitSurfaceRef,
+  ): boolean => {
+    const wallFace = resolveWallFace(surface);
+    if (wallFace) {
+      const { u, v } = worldPointToWallUv(wallFace, worldX, worldY, worldZ);
+      const c = Math.min(wallFace.cols - 1, Math.floor(u * wallFace.cols));
+      const r = Math.min(wallFace.rows - 1, Math.floor(v * wallFace.rows));
+      const idx = r * wallFace.cols + c;
+      return wallFace.stainMask[idx] === 1 && wallFace.coverage[idx] < 0.92;
+    }
+    const gx = Math.floor(((worldX + currentHalfW) / currentW) * COVERAGE_RES);
+    const gz = Math.floor(((worldZ + currentHalfD) / currentD) * COVERAGE_RES);
+    if (gx < 0 || gx >= COVERAGE_RES || gz < 0 || gz >= COVERAGE_RES) return false;
+    const idx = gz * COVERAGE_RES + gx;
+    return stainMask[idx] === 1 && coverage[idx] < 0.92;
   };
 
   const applyWaveReveal = (radiusWorld: number, centerX: number, centerZ: number): void => {
@@ -713,20 +1494,61 @@ export function createWashableArena(
     maskCtx.fillStyle = '#ffffff';
     maskCtx.fillRect(0, 0, maskCanvas.width, maskCanvas.height);
     maskTexture.needsUpdate = true;
+    fanMaskCtx.fillStyle = '#ffffff';
+    fanMaskCtx.fillRect(0, 0, fanMaskCanvas.width, fanMaskCanvas.height);
+    fanMaskTexture.needsUpdate = true;
+
+    wallMaskCtx.fillStyle = '#ffffff';
+    wallMaskCtx.fillRect(0, 0, WALL_ATLAS_SIZE, WALL_ATLAS_SIZE);
+    wallMaskTexture.needsUpdate = true;
+    wallFanMaskCtx.fillStyle = '#ffffff';
+    wallFanMaskCtx.fillRect(0, 0, WALL_ATLAS_SIZE, WALL_ATLAS_SIZE);
+    wallFanMaskTexture.needsUpdate = true;
+
     coverage.fill(1);
     totalCleaned = totalCells;
     totalBlockCleaned = blockCellCount;
+    totalStainCleaned = stainCellCount;
+
+    for (const f of allWallFaces) {
+      f.coverage.fill(1);
+      f.cleanedArea = f.area;
+      f.stainCleanedArea = f.stainArea;
+    }
+    totalWallCleanedArea = totalWallArea;
+    totalWallStainCleanedArea = totalWallStainArea;
     uniforms.uWaveActive.value = 0;
   };
 
   const getProgress = () => {
-    const cleanedPct = Math.min(100, (totalCleaned / Math.max(1, totalCells)) * 100);
+    const topArea = currentW * currentD;
+    const topCellArea = topArea / totalCells;
+
+    const topCleanedArea = totalCleaned * topCellArea;
+    const blockTopArea = blockCellCount * topCellArea;
+    const blockTopCleanedArea = totalBlockCleaned * topCellArea;
+    const topStainArea = stainCellCount * topCellArea;
+    const topStainCleanedArea = totalStainCleaned * topCellArea;
+
+    const totalArea = topArea + totalWallArea;
+    const allCleanedArea = topCleanedArea + totalWallCleanedArea;
+    const allBlockArea = blockTopArea + totalWallArea;
+    const allBlockCleanedArea = blockTopCleanedArea + totalWallCleanedArea;
+    const allStainArea = topStainArea + totalWallStainArea;
+    const allStainCleanedArea = topStainCleanedArea + totalWallStainCleanedArea;
+
+    const cleanedPct = Math.min(100, (allCleanedArea / Math.max(1, totalArea)) * 100);
+    const imagePct = Math.min(100, (topCleanedArea / Math.max(1, topArea)) * 100);
     const blocksPct =
-      blockCellCount > 0 ? Math.min(100, (totalBlockCleaned / blockCellCount) * 100) : cleanedPct;
+      allBlockArea > 0 ? Math.min(100, (allBlockCleanedArea / allBlockArea) * 100) : cleanedPct;
+    const stainsPct =
+      allStainArea > 0 ? Math.min(100, (allStainCleanedArea / allStainArea) * 100) : 100;
+
     return {
       cleanedPct,
-      imagePct: cleanedPct,
+      imagePct,
       blocksPct,
+      stainsPct,
     };
   };
 
@@ -742,6 +1564,11 @@ export function createWashableArena(
 
   const dispose = (): void => {
     maskTexture.dispose();
+    fanMaskTexture.dispose();
+    stainTexture.dispose();
+    wallMaskTexture.dispose();
+    wallFanMaskTexture.dispose();
+    wallStainTexture.dispose();
     floorMat.dispose();
     blockMat.dispose();
     floorMesh.geometry.dispose();
@@ -785,6 +1612,7 @@ export function createWashableArena(
     rebuildLayout,
     paintWorldHit,
     isDirtyAt,
+    isStainAt,
     applyWaveReveal,
     fillAllClean,
     resetGrime,
