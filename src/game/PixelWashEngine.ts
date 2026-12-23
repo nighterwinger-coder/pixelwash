@@ -10,10 +10,8 @@ import {
 import {
   createEnvironmentSurroundings,
   createFirstPersonWand,
-  createPressureWasherUnit,
   type EnvironmentRig,
   type FirstPersonWand,
-  type PressureWasherUnit,
 } from './models';
 import {
   DEFAULT_ARENA_DEPTH,
@@ -23,7 +21,6 @@ import {
   STAGE_PRESETS,
   WASH_STRENGTH_FACTOR,
   WASH_TICK_DT,
-  computeStarsForTime,
   type FilterMode,
   type GameMode,
   type HudSnapshot,
@@ -33,6 +30,13 @@ import {
   type StagePresetId,
 } from './types';
 import { createWashableArena, type WashableArena } from './world';
+import type { FolderLevelEntry } from './folderLibrary';
+
+function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
 
 const SOLVED_STAGES_KEY = 'pixelwash_solved_stages_v1';
 
@@ -141,11 +145,6 @@ export class PixelWashEngine {
   private arena!: WashableArena;
   private environmentRig!: EnvironmentRig;
   private wand!: FirstPersonWand;
-  private washerUnit!: PressureWasherUnit;
-
-  private hoseMesh!: THREE.Mesh;
-  private hoseMat!: THREE.MeshStandardMaterial;
-  private lastHoseUpdate = 0;
 
   private waterCone!: THREE.Mesh;
   private waterConeMat!: THREE.ShaderMaterial;
@@ -172,6 +171,20 @@ export class PixelWashEngine {
   private stageId: StagePresetId = 'astronaut';
   private isCustomImage = false;
   private customImageName = 'Custom Image';
+  private isFolderLevel = false;
+  private activeFolderLevel: {
+    town: string;
+    filename: string;
+    levelNumber: number;
+    totalInTown: number;
+    solved: boolean;
+  } | null = null;
+  private folderLoading = false;
+  private folderError: string | null = null;
+  private levelLoadSeq = 0;
+  private activeObjectUrl: string | null = null;
+  private activeDecodingImg: HTMLImageElement | null = null;
+  private onFolderLevelSolved?: (town: string, filename: string, elapsedSec: number) => void;
   private filterMode: FilterMode = 'mosaic';
   private revealPreviewStyle: RevealPreviewStyle = 'original';
   private nozzle: NozzleId = 'wide40';
@@ -215,10 +228,6 @@ export class PixelWashEngine {
   private stainHintShown = false;
   private stainHintExpiresAt = 0;
 
-  // In-page shuffle confirmation dialog state
-  private confirmShuffleOpen = false;
-  private shuffleReturnMode: GameMode = 'playing';
-
   // Solved stage persistence (shows artwork name only after solving)
   private solvedStages = loadSolvedStages();
 
@@ -251,9 +260,14 @@ export class PixelWashEngine {
   private webglError: string | null = null;
   private simTime = 0;
 
-  constructor(container: HTMLElement, onHudUpdate: (snapshot: HudSnapshot) => void) {
+  constructor(
+    container: HTMLElement,
+    onHudUpdate: (snapshot: HudSnapshot) => void,
+    onFolderLevelSolved?: (town: string, filename: string, elapsedSec: number) => void,
+  ) {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
+    this.onFolderLevelSolved = onFolderLevelSolved;
     const initialArt = renderPresetArtwork(this.stageId);
     this.rawArtworkCanvas = initialArt.originalCanvas;
 
@@ -382,32 +396,13 @@ export class PixelWashEngine {
     this.arena = createWashableArena(this.revealTexture, this.originalTexture);
     this.scene.add(this.arena.group);
 
-    this.washerUnit = createPressureWasherUnit();
-    this.scene.add(this.washerUnit.group);
-    this.positionCornerProps();
+    this.fitShadowCameraToArena();
     this.seedStarterSplash();
 
     this.wand = createFirstPersonWand();
     this.wand.setNozzle(this.nozzle);
     this.wand.group.visible = false;
     this.camera.add(this.wand.group);
-
-    this.hoseMat = new THREE.MeshStandardMaterial({
-      color: 0x111827,
-      roughness: 0.78,
-      metalness: 0.14,
-    });
-    const initCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-10.4, 0.5, 10.2),
-      new THREE.Vector3(-9.6, 0.08, 9.8),
-      new THREE.Vector3(-8.8, 1.0, 9.2),
-    ]);
-    this.hoseMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(initCurve, 26, 0.046, 8, false),
-      this.hoseMat,
-    );
-    this.hoseMesh.castShadow = true;
-    this.scene.add(this.hoseMesh);
 
     const coneGeo = new THREE.ConeGeometry(1, 1, 20, 1, true);
     coneGeo.translate(0, -0.5, 0);
@@ -499,21 +494,14 @@ export class PixelWashEngine {
     this.scene.add(this.particles);
 
     this.resetPlayerToSpawn();
-    this.updateHoseGeometry(true);
   }
 
   private getSpawnPos(): THREE.Vector3 {
-    return new THREE.Vector3(-this.arena.halfW + 3.2, 0, this.arena.halfD - 2.8);
+    const p = this.arena.getSafeSpawnPosition(PLAYER_RADIUS);
+    return new THREE.Vector3(p.x, 0, p.z);
   }
 
-  private positionCornerProps(): void {
-    this.washerUnit.group.position.set(
-      -this.arena.halfW + 1.35,
-      0,
-      this.arena.halfD - 1.45,
-    );
-    this.washerUnit.group.rotation.y = Math.PI * 0.24;
-
+  private fitShadowCameraToArena(): void {
     // Fit directional shadow frustum tightly around dynamic arena bounds
     const maxHalf = Math.max(this.arena.halfW, this.arena.halfD) + 6;
     this.keyLight.shadow.camera.left = -maxHalf;
@@ -575,7 +563,7 @@ export class PixelWashEngine {
       this.isPointerDown = false;
       this.audio.setSprayState(false, this.nozzle);
       // Automatically open Pause Menu when player presses Esc to unlock FPS cursor
-      if (this.mode === 'playing' && !this.confirmShuffleOpen) {
+      if (this.mode === 'playing') {
         this.pauseGame();
         return;
       }
@@ -633,13 +621,6 @@ export class PixelWashEngine {
       return;
     }
 
-    if (this.confirmShuffleOpen) {
-      if (e.code === 'Escape' && !e.repeat) {
-        this.cancelShuffleConfirm();
-      }
-      return;
-    }
-
     if (this.mode === 'playing') {
       if (e.code === 'Space' && !e.repeat) {
         this.jumpBufferTimer = 0.14;
@@ -647,14 +628,11 @@ export class PixelWashEngine {
       if (e.code === 'Digit1') this.setNozzle('fan15');
       if (e.code === 'Digit2') this.setNozzle('wide40');
       if (e.code === 'Digit3') this.setNozzle('soap');
-      if (e.code === 'KeyR' && !e.repeat) this.requestShuffleConfirm();
       if ((e.code === 'KeyP' || e.code === 'Escape') && !e.repeat) {
         this.pauseGame();
       }
     } else if (this.mode === 'paused') {
-      if (e.code === 'KeyR' && !e.repeat) {
-        this.requestShuffleConfirm();
-      } else if ((e.code === 'KeyP' || e.code === 'Escape' || e.code === 'Enter') && !e.repeat) {
+      if ((e.code === 'KeyP' || e.code === 'Escape' || e.code === 'Enter') && !e.repeat) {
         this.resumeGame();
       }
     }
@@ -757,7 +735,7 @@ export class PixelWashEngine {
   }
 
   public resumeGame(): void {
-    if (this.mode !== 'paused' || this.confirmShuffleOpen) return;
+    if (this.mode !== 'paused') return;
     this.audio.unlock();
     this.mode = 'playing';
     this.keys.clear();
@@ -768,55 +746,13 @@ export class PixelWashEngine {
     this.emitHud(true);
   }
 
-  public requestShuffleConfirm(): void {
-    if (this.mode === 'playing' || this.mode === 'paused') {
-      this.shuffleReturnMode = this.mode;
-      this.confirmShuffleOpen = true;
-      this.keys.clear();
-      this.isPointerDown = false;
-      this.washAccum = 0;
-      this.audio.setSprayState(false, this.nozzle);
-      this.waterCone.visible = false;
-      this.reticleGroup.visible = false;
-      this.exitPointerLock();
-      this.hudDirty = true;
-      this.emitHud(true);
-      return;
-    }
-    this.shuffleMap();
-  }
-
-  public cancelShuffleConfirm(): void {
-    if (!this.confirmShuffleOpen) return;
-    this.confirmShuffleOpen = false;
-    this.keys.clear();
-    this.isPointerDown = false;
-    if (this.shuffleReturnMode === 'playing') {
-      this.mode = 'playing';
-      this.requestPointerLock();
-    }
-    this.hudDirty = true;
-    this.emitHud(true);
-  }
-
-  public confirmShuffle(): void {
-    if (!this.confirmShuffleOpen) return;
-    this.confirmShuffleOpen = false;
-    this.shuffleMap();
-    if (this.mode === 'paused' || this.mode === 'playing') {
-      this.mode = 'playing';
-      this.wand.group.visible = true;
-      this.requestPointerLock();
-    }
-    this.hudDirty = true;
-    this.emitHud(true);
-  }
-
   public returnToMenu(): void {
     this.audio.unlock();
+    this.cancelPendingImageLoad();
+    this.folderLoading = false;
+    this.folderError = null;
     this.keys.clear();
     this.isPointerDown = false;
-    this.confirmShuffleOpen = false;
     this.isPreviewReveal = false;
     this.washAccum = 0;
     this.audio.setSprayState(false, this.nozzle);
@@ -829,13 +765,17 @@ export class PixelWashEngine {
     this.resetRunMetrics();
     this.resetPlayerToSpawn();
     this.seedStarterSplash();
-    this.updateHoseGeometry(true);
     this.hudDirty = true;
     this.emitHud(true);
   }
 
-  public startGame(): void {
+  public startGame(generateNewMap = true): void {
     this.audio.unlock();
+    if (generateNewMap) {
+      this.arena.rebuildLayout();
+      this.resetRunMetrics();
+      this.seedStarterSplash();
+    }
     this.mode = 'playing';
     this.revealInspect3D = false;
     this.revealPreviewStyle = 'original';
@@ -845,9 +785,6 @@ export class PixelWashEngine {
     this.camera.up.set(0, 1, 0);
     this.camera.updateProjectionMatrix();
     this.wand.group.visible = true;
-    this.hoseMesh.visible = true;
-    this.washerUnit.group.visible = true;
-    this.updateHoseGeometry(true);
     this.requestPointerLock();
     this.hudDirty = true;
     this.emitHud(true);
@@ -893,29 +830,22 @@ export class PixelWashEngine {
     this.emitHud(true);
   }
 
-  public shuffleMap(): void {
-    this.audio.unlock();
-    this.arena.rebuildLayout();
-    this.resetRunMetrics();
-    this.resetPlayerToSpawn();
-    this.seedStarterSplash();
-    if (this.mode === 'revealed' || this.mode === 'revealing') {
-      this.mode = 'playing';
-      this.wand.group.visible = true;
-      this.camera.fov = FPS_FOV;
-      this.camera.up.set(0, 1, 0);
-      this.camera.updateProjectionMatrix();
-      this.fog.density = 0.0095;
-      this.hemiLight.intensity = 0.85;
-      this.keyLight.intensity = 2.0;
+  private cancelPendingImageLoad(): void {
+    this.levelLoadSeq++;
+    if (this.activeDecodingImg) {
+      this.activeDecodingImg.onload = null;
+      this.activeDecodingImg.onerror = null;
+      this.activeDecodingImg.src = '';
+      this.activeDecodingImg = null;
     }
-    this.updateHoseGeometry(true);
-    this.audio.playNozzleClick();
-    this.hudDirty = true;
-    this.emitHud(true);
+    if (this.activeObjectUrl) {
+      URL.revokeObjectURL(this.activeObjectUrl);
+      this.activeObjectUrl = null;
+    }
   }
 
   private applyArtworkAndResize(prepared: PreparedArtwork, startPlaying: boolean): void {
+    const prevCanvas = this.rawArtworkCanvas;
     this.rawArtworkCanvas = prepared.originalCanvas;
 
     const prevOrig = this.originalTexture;
@@ -925,6 +855,10 @@ export class PixelWashEngine {
 
     this.rebuildStylizedTexture();
 
+    if (prevCanvas && prevCanvas !== this.rawArtworkCanvas) {
+      releaseCanvas(prevCanvas);
+    }
+
     const sizeChanged =
       Math.abs(this.arena.arenaW - prepared.arenaW) > 0.05 ||
       Math.abs(this.arena.arenaD - prepared.arenaD) > 0.05;
@@ -933,66 +867,152 @@ export class PixelWashEngine {
     if (sizeChanged) {
       this.rebuildEnvironmentForArena();
     }
-    this.positionCornerProps();
+    this.fitShadowCameraToArena();
     this.resetRunMetrics();
     this.resetPlayerToSpawn();
     this.seedStarterSplash();
-    this.updateHoseGeometry(true);
 
     if (startPlaying) {
-      this.startGame();
+      this.startGame(false);
     } else {
       this.hudDirty = true;
       this.emitHud(true);
     }
   }
 
-  public selectPresetStage(stageId: StagePresetId, shuffleNewMap = true): void {
+  public selectPresetStage(stageId: StagePresetId): void {
     this.audio.unlock();
+    this.cancelPendingImageLoad();
     this.stageId = stageId;
     this.isCustomImage = false;
+    this.isFolderLevel = false;
+    this.activeFolderLevel = null;
+    this.folderLoading = false;
+    this.folderError = null;
     const prepared = prepareOrPreset(stageId);
-    if (shuffleNewMap) {
-      this.applyArtworkAndResize(prepared, false);
-    } else {
-      this.rawArtworkCanvas = prepared.originalCanvas;
-      const prevOrig = this.originalTexture;
-      this.originalTexture = this.createCrispTexture(this.rawArtworkCanvas);
-      this.arena.setOriginalTexture(this.originalTexture);
-      prevOrig?.dispose();
-      this.rebuildStylizedTexture();
-      this.arena.resetGrime();
-      this.resetRunMetrics();
-      this.resetPlayerToSpawn();
-      this.seedStarterSplash();
-      this.updateHoseGeometry(true);
-      this.hudDirty = true;
-      this.emitHud(true);
-    }
+    this.applyArtworkAndResize(prepared, false);
   }
 
   public nextStage(): void {
     const idx = STAGE_PRESETS.findIndex((s) => s.id === this.stageId);
     const next = STAGE_PRESETS[(idx + 1) % STAGE_PRESETS.length];
-    this.selectPresetStage(next.id, true);
-    this.startGame();
+    this.selectPresetStage(next.id);
+    this.startGame(false);
+  }
+
+  private loadImageFileWithObjectUrl(
+    file: File,
+    onLoaded: (prepared: PreparedArtwork) => void,
+  ): void {
+    this.cancelPendingImageLoad();
+    const seq = this.levelLoadSeq;
+    const objectUrl = URL.createObjectURL(file);
+    this.activeObjectUrl = objectUrl;
+
+    const img = new Image();
+    this.activeDecodingImg = img;
+
+    img.onload = () => {
+      if (seq !== this.levelLoadSeq || this.disposed) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
+      try {
+        const gpuMax = this.renderer.capabilities.maxTextureSize || 2048;
+        const prepared = prepareUploadedArtwork(img, gpuMax);
+        this.activeDecodingImg = null;
+        this.activeObjectUrl = null;
+        img.onload = null;
+        img.onerror = null;
+        img.src = '';
+        URL.revokeObjectURL(objectUrl);
+        onLoaded(prepared);
+      } catch {
+        this.activeDecodingImg = null;
+        this.activeObjectUrl = null;
+        img.onload = null;
+        img.onerror = null;
+        img.src = '';
+        URL.revokeObjectURL(objectUrl);
+        this.folderLoading = false;
+        this.folderError = 'Failed to prepare image for play.';
+        this.hudDirty = true;
+        this.emitHud(true);
+      }
+    };
+
+    img.onerror = () => {
+      if (seq !== this.levelLoadSeq || this.disposed) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
+      this.activeDecodingImg = null;
+      this.activeObjectUrl = null;
+      img.onload = null;
+      img.onerror = null;
+      img.src = '';
+      URL.revokeObjectURL(objectUrl);
+      this.folderLoading = false;
+      this.folderError = 'Could not decode this image file.';
+      this.hudDirty = true;
+      this.emitHud(true);
+    };
+
+    img.src = objectUrl;
   }
 
   public loadCustomImageFile(file: File): void {
     this.audio.unlock();
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const gpuMax = this.renderer.capabilities.maxTextureSize || 2048;
-        const prepared = prepareUploadedArtwork(img, gpuMax);
-        this.isCustomImage = true;
-        this.customImageName = file.name.replace(/\.[^.]+$/, '').slice(0, 28) || 'Custom Artwork';
-        this.applyArtworkAndResize(prepared, true);
+    this.folderLoading = true;
+    this.folderError = null;
+    this.hudDirty = true;
+    this.emitHud(true);
+
+    this.loadImageFileWithObjectUrl(file, (prepared) => {
+      this.isCustomImage = true;
+      this.isFolderLevel = false;
+      this.activeFolderLevel = null;
+      this.customImageName = file.name.replace(/\.[^.]+$/, '').slice(0, 28) || 'Custom Artwork';
+      this.folderLoading = false;
+      this.folderError = null;
+      this.applyArtworkAndResize(prepared, true);
+    });
+  }
+
+  public loadFolderLevel(
+    entry: FolderLevelEntry,
+    totalInTown: number,
+    alreadySolved: boolean,
+  ): void {
+    this.audio.unlock();
+    this.exitPointerLock();
+    this.folderLoading = true;
+    this.folderError = null;
+    this.hudDirty = true;
+    this.emitHud(true);
+
+    this.loadImageFileWithObjectUrl(entry.file, (prepared) => {
+      this.isCustomImage = true;
+      this.isFolderLevel = true;
+      this.activeFolderLevel = {
+        town: entry.town,
+        filename: entry.filename,
+        levelNumber: entry.levelNumber,
+        totalInTown,
+        solved: alreadySolved,
       };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
+      this.customImageName = entry.filename;
+      this.folderLoading = false;
+      this.folderError = null;
+      this.applyArtworkAndResize(prepared, true);
+    });
+  }
+
+  public clearFolderError(): void {
+    if (!this.folderError) return;
+    this.folderError = null;
+    this.hudDirty = true;
+    this.emitHud(true);
   }
 
   public replayStage(): void {
@@ -1001,7 +1021,7 @@ export class PixelWashEngine {
     this.resetRunMetrics();
     this.resetPlayerToSpawn();
     this.seedStarterSplash();
-    this.startGame();
+    this.startGame(false);
   }
 
   public previewReveal(): void {
@@ -1009,7 +1029,6 @@ export class PixelWashEngine {
     this.audio.unlock();
     this.isPointerDown = false;
     this.washAccum = 0;
-    this.confirmShuffleOpen = false;
     this.previewSavedReturnMode = this.mode === 'paused' ? 'playing' : this.mode;
     this.previewSavedPos.copy(this.playerPos);
     this.previewSavedYaw = this.yaw;
@@ -1061,8 +1080,6 @@ export class PixelWashEngine {
     this.fog.density = 0.0095;
     this.hemiLight.intensity = 0.85;
     this.keyLight.intensity = 2.0;
-    this.washerUnit.group.visible = true;
-    this.hoseMesh.visible = true;
 
     this.playerPos.copy(this.previewSavedPos);
     this.yaw = this.previewSavedYaw;
@@ -1076,7 +1093,6 @@ export class PixelWashEngine {
     this.wand.group.visible = this.mode === 'playing';
     this.keys.clear();
     this.isPointerDown = false;
-    this.updateHoseGeometry(true);
     if (this.mode === 'playing') {
       this.requestPointerLock();
     }
@@ -1089,13 +1105,19 @@ export class PixelWashEngine {
     this.audio.unlock();
     this.isPointerDown = false;
     this.washAccum = 0;
-    this.confirmShuffleOpen = false;
     this.exitPointerLock();
     this.audio.setSprayState(false, this.nozzle);
     this.audio.playRevealFanfare();
 
-    // Mark preset stage as solved so its artwork name is revealed on level buttons
-    if (!this.isCustomImage && !this.solvedStages.has(this.stageId)) {
+    // Mark preset stage or folder level as solved so its name/filename is revealed
+    if (this.isFolderLevel && this.activeFolderLevel) {
+      this.activeFolderLevel.solved = true;
+      this.onFolderLevelSolved?.(
+        this.activeFolderLevel.town,
+        this.activeFolderLevel.filename,
+        Math.floor(this.elapsedSec),
+      );
+    } else if (!this.isCustomImage && !this.solvedStages.has(this.stageId)) {
       this.solvedStages.add(this.stageId);
       saveSolvedStages(this.solvedStages);
     }
@@ -1171,8 +1193,6 @@ export class PixelWashEngine {
     this.arena.uniforms.uOriginalBlend.value = 0;
     this.arena.uniforms.uWaveActive.value = 0;
     this.arena.uniforms.uPreviewReveal.value = 0;
-    this.washerUnit.group.visible = true;
-    this.hoseMesh.visible = true;
   }
 
   private rebuildStylizedTexture(): void {
@@ -1211,12 +1231,12 @@ export class PixelWashEngine {
     this.simTime += dt;
     this.arena.uniforms.uTime.value = this.simTime;
 
-    if (this.mode === 'playing' && !this.confirmShuffleOpen) {
+    if (this.mode === 'playing') {
       this.elapsedSec += dt;
       this.updateFirstPersonPlayer(dt);
       this.updateFirstPersonCameraAndWand(dt);
       this.updateAimAndSpray(dt);
-    } else if (this.mode === 'paused' || this.confirmShuffleOpen) {
+    } else if (this.mode === 'paused') {
       // Freeze player movement, timer, and spray while holding current camera frame
       this.audio.setSprayState(false, this.nozzle);
       this.waterCone.visible = false;
@@ -1231,7 +1251,6 @@ export class PixelWashEngine {
       this.updateRevealSequence(dt);
     }
 
-    this.updateHoseGeometry(false);
     this.updateParticles(dt);
 
     const nowMs = performance.now();
@@ -1294,10 +1313,6 @@ export class PixelWashEngine {
   }
 
   private blocksHorizontalAt(x: number, z: number, currentY: number): boolean {
-    const dxw = x - this.washerUnit.group.position.x;
-    const dzw = z - this.washerUnit.group.position.z;
-    if (currentY < 1.35 && dxw * dxw + dzw * dzw < 1.15 * 1.15) return true;
-
     for (const c of this.arena.colliders) {
       if (
         x + PLAYER_RADIUS > c.minX &&
@@ -1642,8 +1657,6 @@ export class PixelWashEngine {
       this.fog.density = THREE.MathUtils.damp(this.fog.density, 0.0095, 5.0, dt);
       this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, 0.9, 5.0, dt);
       this.keyLight.intensity = THREE.MathUtils.damp(this.keyLight.intensity, 1.9, 5.0, dt);
-      this.washerUnit.group.visible = true;
-      this.hoseMesh.visible = false;
       return;
     }
 
@@ -1692,44 +1705,11 @@ export class PixelWashEngine {
     this.hemiLight.intensity = THREE.MathUtils.lerp(0.85, 1.55, ease);
     this.keyLight.intensity = THREE.MathUtils.lerp(2.0, 0.95, ease);
 
-    const hideProps = ease > 0.72;
-    this.washerUnit.group.visible = !hideProps;
-    this.hoseMesh.visible = !hideProps;
-
     if (camT >= 1 && this.mode === 'revealing') {
       this.mode = 'revealed';
       this.hudDirty = true;
       this.emitHud(true);
     }
-  }
-
-  private updateHoseGeometry(force: boolean): void {
-    if (!this.hoseMesh.visible) return;
-    if (!force && this.simTime - this.lastHoseUpdate < 0.05) return;
-    this.lastHoseUpdate = this.simTime;
-
-    this.washerUnit.group.updateMatrixWorld(true);
-    this.washerUnit.outletAnchor.getWorldPosition(_vecA);
-
-    if (this.mode === 'playing') {
-      this.camera.updateMatrixWorld(true);
-      this.wand.hoseAnchor.getWorldPosition(_vecB);
-    } else {
-      _vecB.set(-this.arena.halfW + 3.4, 0.08, this.arena.halfD - 2.9);
-    }
-
-    const mid1 = new THREE.Vector3().lerpVectors(_vecA, _vecB, 0.25);
-    mid1.y = 0.08;
-    const mid2 = new THREE.Vector3().lerpVectors(_vecA, _vecB, 0.56);
-    mid2.y = 0.06;
-    mid2.x += Math.sin(this.simTime * 0.7) * 0.04;
-    const mid3 = new THREE.Vector3().lerpVectors(_vecA, _vecB, 0.85);
-    mid3.y = Math.max(0.08, Math.min(mid3.y, _vecB.y - 0.35));
-
-    const curve = new THREE.CatmullRomCurve3([_vecA.clone(), mid1, mid2, mid3, _vecB.clone()]);
-    const oldGeo = this.hoseMesh.geometry;
-    this.hoseMesh.geometry = new THREE.TubeGeometry(curve, 22, 0.046, 8, false);
-    oldGeo.dispose();
   }
 
   private spawnSplashParticles(origin: THREE.Vector3, normal: THREE.Vector3, count: number): void {
@@ -1809,16 +1789,36 @@ export class PixelWashEngine {
       : { cleanedPct: 0, imagePct: 0, blocksPct: 0, stainsPct: 0 };
     const isWinReveal = (this.mode === 'revealed' || this.mode === 'revealing') && !this.isPreviewReveal;
     const effectiveClean = isWinReveal && this.mode === 'revealed' ? 100 : prog.cleanedPct;
-    const stars = this.isPreviewReveal ? 0 : computeStarsForTime(this.elapsedSec);
-    const isSolved = this.isCustomImage || this.solvedStages.has(this.stageId);
-    const shownRevealName = isSolved ? (this.isCustomImage ? this.customImageName : stage.revealName) : `Stage ${stage.stageNumber}`;
+
+    let stageTitle: string;
+    let shownRevealName: string;
+    if (this.isFolderLevel && this.activeFolderLevel) {
+      stageTitle = `${this.activeFolderLevel.town.toUpperCase()} · LEVEL ${this.activeFolderLevel.levelNumber}`;
+      const folderSolved = this.activeFolderLevel.solved || isWinReveal;
+      shownRevealName = folderSolved
+        ? this.activeFolderLevel.filename
+        : `Level ${this.activeFolderLevel.levelNumber}`;
+    } else if (this.isCustomImage) {
+      stageTitle = 'CUSTOM: MYSTERY BLOCKS';
+      shownRevealName = this.customImageName;
+    } else {
+      const isSolved = this.solvedStages.has(this.stageId);
+      stageTitle = stage.title;
+      shownRevealName = isSolved ? stage.revealName : `Stage ${stage.stageNumber}`;
+    }
 
     this.onHudUpdate({
       mode: this.mode,
       stageId: this.stageId,
-      stageTitle: this.isCustomImage ? 'CUSTOM: MYSTERY BLOCKS' : stage.title,
+      stageTitle,
       revealName: shownRevealName,
       isCustomImage: this.isCustomImage,
+      isFolderLevel: this.isFolderLevel,
+      folderTown: this.activeFolderLevel?.town ?? '',
+      folderLevelNumber: this.activeFolderLevel?.levelNumber ?? 0,
+      folderTotalInTown: this.activeFolderLevel?.totalInTown ?? 0,
+      folderLoading: this.folderLoading,
+      folderError: this.folderError,
       isPreviewReveal: this.isPreviewReveal,
       solvedStages: Array.from(this.solvedStages),
       filterMode: this.filterMode,
@@ -1828,14 +1828,12 @@ export class PixelWashEngine {
       imagePct: Math.round(isWinReveal && this.mode === 'revealed' ? 100 : prog.imagePct),
       blocksPct: Math.round(isWinReveal && this.mode === 'revealed' ? 100 : prog.blocksPct),
       stainsPct: Math.round(isWinReveal && this.mode === 'revealed' ? 100 : prog.stainsPct),
-      stars,
       score: this.score,
       elapsedSec: Math.floor(this.elapsedSec),
       muted: this.audio.isMuted(),
       isSpraying:
         this.isPointerDown &&
         this.mode === 'playing' &&
-        !this.confirmShuffleOpen &&
         (this.pointerLocked || this.pointerLockFailed),
       pointerLocked: this.pointerLocked,
       pointerLockFailed: this.pointerLockFailed,
@@ -1843,7 +1841,6 @@ export class PixelWashEngine {
       targetIsDirty: this.targetIsDirty,
       targetIsStain: this.targetIsStain,
       stainHintVisible: this.stainHintExpiresAt > nowMs && this.mode === 'playing',
-      confirmShuffleOpen: this.confirmShuffleOpen,
       mapSeed: this.arena ? this.arena.mapSeed : 1,
       arenaW: this.arena ? this.arena.arenaW : DEFAULT_ARENA_WIDTH,
       arenaD: this.arena ? this.arena.arenaD : DEFAULT_ARENA_DEPTH,
@@ -1880,9 +1877,6 @@ export class PixelWashEngine {
     this.arena?.dispose();
     this.environmentRig?.dispose();
     this.wand?.dispose();
-    this.washerUnit?.dispose();
-    this.hoseMesh?.geometry.dispose();
-    this.hoseMat?.dispose();
     this.waterCone?.geometry.dispose();
     this.waterConeMat?.dispose();
     this.reticleRing?.geometry.dispose();
@@ -1892,6 +1886,8 @@ export class PixelWashEngine {
     this.particleGeo?.dispose();
     (this.particles?.material as THREE.Material | undefined)?.dispose();
     this.mistTex?.dispose();
+    this.cancelPendingImageLoad();
+    releaseCanvas(this.rawArtworkCanvas);
     this.originalTexture?.dispose();
     this.revealTexture?.dispose();
     this.skyTex?.dispose();

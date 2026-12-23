@@ -114,6 +114,12 @@ export interface HudSnapshot {
   stageTitle: string;
   revealName: string;
   isCustomImage: boolean;
+  isFolderLevel: boolean;
+  folderTown: string;
+  folderLevelNumber: number;
+  folderTotalInTown: number;
+  folderLoading: boolean;
+  folderError: string | null;
   isPreviewReveal: boolean;
   solvedStages: StagePresetId[];
   filterMode: FilterMode;
@@ -123,7 +129,6 @@ export interface HudSnapshot {
   imagePct: number;
   blocksPct: number;
   stainsPct: number;
-  stars: number;
   score: number;
   elapsedSec: number;
   muted: boolean;
@@ -134,7 +139,6 @@ export interface HudSnapshot {
   targetIsDirty: boolean;
   targetIsStain: boolean;
   stainHintVisible: boolean;
-  confirmShuffleOpen: boolean;
   mapSeed: number;
   arenaW: number;
   arenaD: number;
@@ -155,16 +159,6 @@ export const WASH_STRENGTH_FACTOR = 0.667;
 
 /** Fraction of arena covered by stubborn stains (only 15° Fan removes them) */
 export const STUBBORN_STAIN_RATIO = 0.15;
-
-/** Completion-time star limits in seconds (easy to tune) */
-export const STAR_THREE_LIMIT_SEC = 180; // 3:00
-export const STAR_TWO_LIMIT_SEC = 300; // 5:00
-
-export function computeStarsForTime(elapsedSec: number): number {
-  if (elapsedSec <= STAR_THREE_LIMIT_SEC) return 3;
-  if (elapsedSec <= STAR_TWO_LIMIT_SEC) return 2;
-  return 1;
-}
 
 export function formatTime(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));

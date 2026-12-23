@@ -3,23 +3,34 @@ import {
   Box,
   Check,
   Eye,
+  FolderOpen,
+  Grid2x2,
   Home,
   Pause,
   Play,
   RotateCcw,
   Shuffle,
+  SkipForward,
   Sparkles,
-  Star,
   Upload,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { FolderBrowser, LEVELS_PER_PAGE } from './components/FolderBrowser';
 import { PixelWashEngine } from './game/PixelWashEngine';
+import {
+  getFolderLevelKey,
+  loadFolderProgress,
+  parseImageFolderFiles,
+  recordFolderLevelSolved,
+  type FolderLevelEntry,
+  type FolderLibrary,
+  type FolderProgressMap,
+  type FolderTown,
+} from './game/folderLibrary';
 import {
   NOZZLES,
   STAGE_PRESETS,
-  STAR_THREE_LIMIT_SEC,
-  STAR_TWO_LIMIT_SEC,
   formatTime,
   type FilterMode,
   type HudSnapshot,
@@ -33,6 +44,12 @@ const INITIAL_HUD: HudSnapshot = {
   stageTitle: 'STAGE 1: MYSTERY BLOCKS',
   revealName: 'Stage 1',
   isCustomImage: false,
+  isFolderLevel: false,
+  folderTown: '',
+  folderLevelNumber: 0,
+  folderTotalInTown: 0,
+  folderLoading: false,
+  folderError: null,
   isPreviewReveal: false,
   solvedStages: [],
   filterMode: 'mosaic',
@@ -42,7 +59,6 @@ const INITIAL_HUD: HudSnapshot = {
   imagePct: 0,
   blocksPct: 0,
   stainsPct: 0,
-  stars: 3,
   score: 0,
   elapsedSec: 0,
   muted: false,
@@ -53,7 +69,6 @@ const INITIAL_HUD: HudSnapshot = {
   targetIsDirty: false,
   targetIsStain: false,
   stainHintVisible: false,
-  confirmShuffleOpen: false,
   mapSeed: 1,
   arenaW: 24,
   arenaD: 24,
@@ -78,10 +93,26 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<PixelWashEngine | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [inspecting3D, setInspecting3D] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
   const [touchNoticeDismissed, setTouchNoticeDismissed] = useState(false);
+
+  const [folderLibrary, setFolderLibrary] = useState<FolderLibrary | null>(null);
+  const [folderProgress, setFolderProgress] = useState<FolderProgressMap>(() =>
+    loadFolderProgress(),
+  );
+  const [browserView, setBrowserView] = useState<'none' | 'towns' | 'levels'>('none');
+  const [selectedTownName, setSelectedTownName] = useState<string | null>(null);
+  const [levelPage, setLevelPage] = useState(0);
+
+  useEffect(() => {
+    const input = folderInputRef.current;
+    if (!input) return;
+    input.setAttribute('webkitdirectory', '');
+    input.setAttribute('directory', '');
+  }, []);
 
   useEffect(() => {
     const coarse =
@@ -94,9 +125,15 @@ export default function App() {
   useEffect(() => {
     const mount = canvasMountRef.current;
     if (!mount) return;
-    const engine = new PixelWashEngine(mount, (snapshot) => {
-      setHud(snapshot);
-    });
+    const engine = new PixelWashEngine(
+      mount,
+      (snapshot) => {
+        setHud(snapshot);
+      },
+      (town, filename, elapsedSec) => {
+        setFolderProgress((prev) => recordFolderLevelSolved(prev, town, filename, elapsedSec));
+      },
+    );
     engineRef.current = engine;
     return () => {
       engine.dispose();
@@ -108,14 +145,147 @@ export default function App() {
     fileInputRef.current?.click();
   };
 
+  const triggerFolderUpload = () => {
+    folderInputRef.current?.click();
+  };
+
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file && engineRef.current) {
       engineRef.current.loadCustomImageFile(file);
+      setBrowserView('none');
       setInspecting3D(false);
     }
     e.target.value = '';
   };
+
+  const handleFolderChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (files && files.length > 0) {
+      const lib = parseImageFolderFiles(files);
+      setFolderLibrary(lib);
+      setFolderProgress(loadFolderProgress());
+      setLevelPage(0);
+      if (lib.towns.length === 1) {
+        setSelectedTownName(lib.towns[0].name);
+        setBrowserView('levels');
+      } else {
+        setSelectedTownName(null);
+        setBrowserView('towns');
+      }
+      if (hud.mode !== 'title') {
+        engineRef.current?.returnToMenu();
+      }
+    }
+    e.target.value = '';
+  };
+
+  const playFolderLevel = (entry: FolderLevelEntry, town: FolderTown) => {
+    if (!engineRef.current) return;
+    const alreadySolved = Boolean(folderProgress[entry.key]?.solved);
+    setSelectedTownName(town.name);
+    setLevelPage(Math.floor((entry.levelNumber - 1) / LEVELS_PER_PAGE));
+    setBrowserView('none');
+    setInspecting3D(false);
+    engineRef.current.loadFolderLevel(entry, town.levels.length, alreadySolved);
+  };
+
+  const playNextFolderLevel = () => {
+    if (!folderLibrary || folderLibrary.towns.length === 0) return;
+    const currentTownIdx = folderLibrary.towns.findIndex((t) => t.name === hud.folderTown);
+    if (currentTownIdx === -1) {
+      const firstTown = folderLibrary.towns[0];
+      if (firstTown.levels.length > 0) playFolderLevel(firstTown.levels[0], firstTown);
+      return;
+    }
+    const town = folderLibrary.towns[currentTownIdx];
+    const nextIdx = hud.folderLevelNumber; // 1-based current === 0-based next
+    if (nextIdx < town.levels.length) {
+      playFolderLevel(town.levels[nextIdx], town);
+      return;
+    }
+    // Wrap to first level of next non-empty town
+    for (let offset = 1; offset <= folderLibrary.towns.length; offset++) {
+      const nextTown = folderLibrary.towns[(currentTownIdx + offset) % folderLibrary.towns.length];
+      if (nextTown.levels.length > 0) {
+        playFolderLevel(nextTown.levels[0], nextTown);
+        return;
+      }
+    }
+  };
+
+  const playRandomFolderLevel = (townOverride?: FolderTown) => {
+    if (!folderLibrary || folderLibrary.totalLevels === 0) return;
+
+    // Prefer the explicit town (from Level Select) or the currently active town during play
+    const targetTown =
+      townOverride ??
+      (hud.isFolderLevel
+        ? folderLibrary.towns.find((t) => t.name === hud.folderTown)
+        : undefined);
+
+    if (targetTown && targetTown.levels.length > 0) {
+      const pool =
+        hud.isFolderLevel &&
+        hud.folderTown === targetTown.name &&
+        targetTown.levels.length > 1
+          ? targetTown.levels.filter((l) => l.levelNumber !== hud.folderLevelNumber)
+          : targetTown.levels;
+      if (pool.length > 0) {
+        const pick = pool[Math.floor(Math.random() * pool.length)];
+        playFolderLevel(pick, targetTown);
+        return;
+      }
+    }
+
+    // Fallback: random across entire folder library
+    const all: Array<{ entry: FolderLevelEntry; town: FolderTown }> = [];
+    for (const town of folderLibrary.towns) {
+      for (const entry of town.levels) {
+        all.push({ entry, town });
+      }
+    }
+    if (all.length === 0) return;
+    const filtered =
+      hud.isFolderLevel && all.length > 1
+        ? all.filter(
+            (item) =>
+              !(
+                item.town.name === hud.folderTown &&
+                item.entry.levelNumber === hud.folderLevelNumber
+              ),
+          )
+        : all;
+    const chosen = filtered[Math.floor(Math.random() * filtered.length)];
+    playFolderLevel(chosen.entry, chosen.town);
+  };
+
+  const openFolderBrowserToCurrentTown = () => {
+    if (!folderLibrary) return;
+    const targetTownName =
+      (hud.isFolderLevel && hud.folderTown) || selectedTownName || null;
+    const townObj = targetTownName
+      ? folderLibrary.towns.find((t) => t.name === targetTownName)
+      : null;
+
+    engineRef.current?.returnToMenu();
+    setInspecting3D(false);
+
+    if (townObj) {
+      setSelectedTownName(townObj.name);
+      if (hud.isFolderLevel && hud.folderTown === townObj.name && hud.folderLevelNumber > 0) {
+        setLevelPage(Math.floor((hud.folderLevelNumber - 1) / LEVELS_PER_PAGE));
+      }
+      setBrowserView('levels');
+    } else {
+      setBrowserView('towns');
+    }
+  };
+
+  const activeFolderRecord =
+    hud.isFolderLevel && hud.folderTown && hud.revealName && hud.mode === 'revealed' && !hud.isPreviewReveal
+      ? folderProgress[getFolderLevelKey(hud.folderTown, hud.revealName)]
+      : undefined;
 
   // Circular SVG progress ring math
   const ringR = 26;
@@ -125,7 +295,6 @@ export default function App() {
   const activeNozzle = NOZZLES[hud.nozzle];
   const showCrosshair =
     hud.mode === 'playing' &&
-    !hud.confirmShuffleOpen &&
     (hud.pointerLocked || hud.pointerLockFailed);
   const stainBlocked = hud.targetIsStain && hud.nozzle !== 'fan15';
 
@@ -147,6 +316,36 @@ export default function App() {
         className="hidden"
         onChange={handleFileChange}
       />
+
+      {/* Hidden local folder input for Choose image folder (webkitdirectory) */}
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={handleFolderChange}
+      />
+
+      {/* Image Loading Indicator */}
+      {hud.folderLoading && (
+        <div className="pointer-events-none absolute top-4 left-1/2 z-50 -translate-x-1/2 rounded-2xl bg-slate-900 px-4 py-2 text-xs font-bold text-white shadow-xl">
+          Loading image…
+        </div>
+      )}
+
+      {/* Folder/Image Load Error Notice */}
+      {hud.folderError && (
+        <div className="absolute top-14 left-1/2 z-50 flex w-[min(92vw,420px)] -translate-x-1/2 items-center justify-between gap-3 rounded-2xl bg-red-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xl">
+          <span>{hud.folderError}</span>
+          <button
+            type="button"
+            onClick={() => engineRef.current?.clearFolderError()}
+            className="shrink-0 rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold hover:bg-white/30"
+          >
+            OK
+          </button>
+        </div>
+      )}
 
       {/* Touch Device Notice */}
       {isTouchDevice && !touchNoticeDismissed && (
@@ -208,49 +407,14 @@ export default function App() {
       )}
 
       {/* First-Time Stubborn Stain Nozzle Hint */}
-      {hud.stainHintVisible && !hud.confirmShuffleOpen && (
+      {hud.stainHintVisible && (
         <div className="pointer-events-none absolute bottom-16 left-1/2 z-30 -translate-x-1/2 rounded-2xl bg-slate-900 px-4 py-2 text-xs font-bold text-white shadow-xl">
           Stubborn stain! Switch to <span className="text-red-400">15° Fan</span> (Key 1) to remove it.
         </div>
       )}
 
-      {/* IN-PAGE SHUFFLE CONFIRMATION MODAL */}
-      {hud.confirmShuffleOpen && (
-        <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-900/48 p-4">
-          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl">
-            <div className="text-center">
-              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-sky-100 text-sky-600">
-                <Shuffle className="h-5 w-5" />
-              </div>
-              <h2 className="font-display mt-3 text-xl font-extrabold text-slate-900">
-                Shuffle Map?
-              </h2>
-              <p className="mt-1.5 text-sm font-medium text-slate-600">
-                This creates a new block layout and resets your current progress ({hud.cleanedPct}%), score, and time.
-              </p>
-            </div>
-            <div className="mt-5 grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => engineRef.current?.cancelShuffleConfirm()}
-                className="rounded-2xl bg-slate-100 px-4 py-2.5 text-sm font-bold text-slate-800 transition-colors hover:bg-slate-200"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.confirmShuffle()}
-                className="rounded-2xl bg-amber-400 px-4 py-2.5 text-sm font-extrabold text-slate-900 transition-colors hover:bg-amber-300"
-              >
-                Shuffle Map
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* PAUSE MENU MODAL (Triggered by Esc, P, or Pause button) */}
-      {hud.mode === 'paused' && !hud.confirmShuffleOpen && (
+      {hud.mode === 'paused' && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-900/42 p-4">
           <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl">
             <div className="text-center">
@@ -300,7 +464,36 @@ export default function App() {
                 <span>Return to Main Menu</span>
               </button>
 
-              <div className="mt-1 grid grid-cols-3 gap-2">
+              {hud.isFolderLevel && folderLibrary && (
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={openFolderBrowserToCurrentTown}
+                    className="flex items-center justify-center gap-1 rounded-xl bg-sky-100 px-2 py-2 text-xs font-bold text-sky-900 transition-colors hover:bg-sky-200"
+                  >
+                    <Grid2x2 className="h-3.5 w-3.5" />
+                    <span>Levels</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => playRandomFolderLevel()}
+                    className="flex items-center justify-center gap-1 rounded-xl bg-amber-100 px-2 py-2 text-xs font-bold text-amber-900 transition-colors hover:bg-amber-200"
+                  >
+                    <Shuffle className="h-3.5 w-3.5" />
+                    <span>Random</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={playNextFolderLevel}
+                    className="flex items-center justify-center gap-1 rounded-xl bg-emerald-100 px-2 py-2 text-xs font-bold text-emerald-900 transition-colors hover:bg-emerald-200"
+                  >
+                    <SkipForward className="h-3.5 w-3.5" />
+                    <span>Next</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="mt-1 grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => engineRef.current?.replayStage()}
@@ -308,14 +501,6 @@ export default function App() {
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>Restart</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => engineRef.current?.requestShuffleConfirm()}
-                  className="flex items-center justify-center gap-1 rounded-xl bg-slate-100 px-2.5 py-2 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-200"
-                >
-                  <Shuffle className="h-3.5 w-3.5" />
-                  <span>Shuffle</span>
                 </button>
                 <button
                   type="button"
@@ -401,7 +586,7 @@ export default function App() {
           </div>
 
           <div className="flex flex-col items-center gap-3 pb-2">
-            {/* Compact stage, filter & map shuffle bar */}
+            {/* Compact stage & filter bar */}
             <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl bg-white/92 px-3 py-2 shadow-lg">
               {STAGE_PRESETS.map((st) => {
                 const isSolved = hud.solvedStages.includes(st.id);
@@ -412,7 +597,7 @@ export default function App() {
                   <button
                     key={st.id}
                     type="button"
-                    onClick={() => engineRef.current?.selectPresetStage(st.id, true)}
+                    onClick={() => engineRef.current?.selectPresetStage(st.id)}
                     className={`rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
                       !hud.isCustomImage && hud.stageId === st.id
                         ? 'bg-slate-900 text-white'
@@ -440,18 +625,9 @@ export default function App() {
                   </button>
                 ))}
               </div>
-              <div className="mx-1 hidden h-5 w-px bg-slate-200 sm:block" />
-              <button
-                type="button"
-                onClick={() => engineRef.current?.shuffleMap()}
-                className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-800 whitespace-nowrap transition-colors hover:bg-slate-200"
-              >
-                <Shuffle className="h-3.5 w-3.5 text-sky-600" />
-                <span>Shuffle Map</span>
-              </button>
             </div>
 
-            {/* Primary CTA + Custom Image Upload */}
+            {/* Primary CTA + Custom Image Upload + Image Folder */}
             <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
@@ -470,12 +646,54 @@ export default function App() {
                 <Upload className="h-4 w-4 text-sky-600" />
                 <span>Upload Mystery Image</span>
               </button>
+
+              <button
+                type="button"
+                onClick={triggerFolderUpload}
+                className="flex items-center gap-2 rounded-2xl bg-white/95 px-5 py-3.5 text-sm font-bold text-slate-800 shadow-lg transition-all hover:bg-slate-50 active:scale-95"
+              >
+                <FolderOpen className="h-4 w-4 text-sky-600" />
+                <span>Choose image folder</span>
+              </button>
+
+              {folderLibrary && (
+                <button
+                  type="button"
+                  onClick={() => setBrowserView(selectedTownName ? 'levels' : 'towns')}
+                  className="flex items-center gap-2 rounded-2xl bg-sky-500 px-5 py-3.5 text-sm font-bold text-white shadow-lg transition-all hover:bg-sky-600 active:scale-95"
+                >
+                  <Grid2x2 className="h-4 w-4" />
+                  <span>Browse Towns</span>
+                </button>
+              )}
             </div>
 
             <div className="rounded-xl bg-slate-900/78 px-4 py-1.5 text-xs font-medium text-white">
-              WASD Move · Mouse Aim &amp; Wash · Space Jump · 1–3 Nozzle · R Shuffle
+              WASD Move · Mouse Aim &amp; Wash · Space Jump · 1–3 Nozzle
             </div>
           </div>
+
+          {/* Town Select / Paginated Level Select Browser */}
+          {browserView !== 'none' && folderLibrary && (
+            <FolderBrowser
+              library={folderLibrary}
+              progress={folderProgress}
+              view={browserView}
+              selectedTownName={selectedTownName}
+              levelPage={levelPage}
+              onSelectTown={(townName) => {
+                setSelectedTownName(townName);
+                setLevelPage(0);
+                setBrowserView('levels');
+              }}
+              onBackToTowns={() => setBrowserView('towns')}
+              onChangePage={(page) => setLevelPage(page)}
+              onPlayLevel={playFolderLevel}
+              onRandomLevel={playRandomFolderLevel}
+              onChooseFolder={triggerFolderUpload}
+              onClose={() => setBrowserView('none')}
+            />
+          )}
         </div>
       )}
 
@@ -483,7 +701,7 @@ export default function App() {
       {(hud.mode === 'playing' || hud.mode === 'revealing') && (
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-3 sm:p-4">
           <div className="flex flex-wrap items-start justify-between gap-2.5">
-            {/* TOP LEFT: Circular Progress Meter & 3-Star Rating */}
+            {/* TOP LEFT: Circular Progress Meter */}
             <div className="pointer-events-auto flex items-center gap-3 rounded-3xl bg-white/94 px-3.5 py-2.5 shadow-lg">
               <div className="relative flex h-16 w-16 shrink-0 items-center justify-center">
                 <svg className="h-16 w-16 -rotate-90" viewBox="0 0 64 64">
@@ -508,24 +726,9 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex flex-col gap-1 pr-1">
+              <div className="flex flex-col pr-1">
                 <span className="font-display text-xs font-extrabold tracking-wide text-slate-500">
                   CLEANED
-                </span>
-                <div className="flex items-center gap-1" aria-label={`${hud.stars} of 3 stars`}>
-                  {[1, 2, 3].map((n) => (
-                    <Star
-                      key={n}
-                      className={`h-5 w-5 transition-transform duration-200 ${
-                        hud.stars >= n
-                          ? 'scale-105 fill-amber-400 text-amber-500'
-                          : 'fill-slate-200 text-slate-300'
-                      }`}
-                    />
-                  ))}
-                </div>
-                <span className="font-mono-num text-xs font-semibold text-slate-600">
-                  {formatTime(hud.elapsedSec)} · {hud.score.toLocaleString()} pts
                 </span>
               </div>
             </div>
@@ -569,7 +772,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* TOP RIGHT: Nozzles, Filter Toggle, Shuffle Map, Upload, Preview Reveal, Mute */}
+            {/* TOP RIGHT: Nozzles, Filter Toggle, Upload, Preview Reveal, Mute */}
             <div className="pointer-events-auto flex flex-col items-end gap-2">
               <div className="flex items-center gap-1.5 rounded-3xl bg-white/94 p-1.5 shadow-lg">
                 {NOZZLE_ORDER.map((id, i) => {
@@ -614,16 +817,6 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => engineRef.current?.requestShuffleConfirm()}
-                  className="flex items-center gap-1.5 rounded-2xl bg-white/94 px-3 py-1.5 text-xs font-bold text-slate-800 shadow-md transition-colors hover:bg-slate-50 whitespace-nowrap"
-                  title="Generate a new randomized map (R)"
-                >
-                  <Shuffle className="h-3.5 w-3.5 text-sky-600" />
-                  <span>Shuffle</span>
-                </button>
 
                 <button
                   type="button"
@@ -765,30 +958,16 @@ export default function App() {
               </button>
             </div>
           ) : (
-            <div className="banner-rise pointer-events-auto absolute bottom-5 left-1/2 flex w-[min(720px,94vw)] flex-col items-center gap-3 rounded-3xl bg-white/96 px-6 py-4 shadow-2xl sm:flex-row sm:justify-between">
-              <div className="flex items-center gap-3.5">
-                <div className="flex items-center gap-0.5" aria-label={`${hud.stars} of 3 stars`}>
-                  {[1, 2, 3].map((n) => (
-                    <Star
-                      key={n}
-                      className={`h-7 w-7 ${
-                        hud.stars >= n
-                          ? 'fill-amber-400 text-amber-500'
-                          : 'fill-slate-200 text-slate-300'
-                      }`}
-                    />
-                  ))}
-                </div>
-                <div>
-                  <h2 className="font-display text-xl font-extrabold leading-tight text-slate-900">
-                    Image Revealed!
+            <div className="banner-rise pointer-events-auto absolute bottom-5 left-1/2 flex w-[min(780px,94vw)] flex-col items-center gap-3 rounded-3xl bg-white/96 px-6 py-4 shadow-2xl sm:flex-row sm:justify-between">
+              <div className="flex min-w-0 items-center gap-3.5">
+                <div className="min-w-0">
+                  <h2 className="font-display truncate text-xl font-extrabold leading-tight text-slate-900">
+                    {hud.isFolderLevel ? hud.revealName : 'Image Revealed!'}
                   </h2>
                   <p className="font-mono-num text-xs font-semibold text-slate-600">
                     {formatTime(hud.elapsedSec)} · {hud.cleanedPct}% CLEAN ·{' '}
                     {hud.score.toLocaleString()} pts
-                  </p>
-                  <p className="font-mono-num text-[11px] font-medium text-slate-400">
-                    3★ ≤ {formatTime(STAR_THREE_LIMIT_SEC)} · 2★ ≤ {formatTime(STAR_TWO_LIMIT_SEC)}
+                    {activeFolderRecord ? ` · Best ${formatTime(activeFolderRecord.bestTimeSec)}` : ''}
                   </p>
                 </div>
               </div>
@@ -806,26 +985,59 @@ export default function App() {
                   <span>Replay</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={triggerFileUpload}
-                  className="flex items-center gap-1.5 rounded-2xl bg-sky-100 px-3.5 py-2.5 text-xs font-bold text-sky-900 transition-colors hover:bg-sky-200 whitespace-nowrap"
-                >
-                  <Upload className="h-4 w-4" />
-                  <span>Upload Image</span>
-                </button>
+                {hud.isFolderLevel && folderLibrary ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={openFolderBrowserToCurrentTown}
+                      className="flex items-center gap-1.5 rounded-2xl bg-slate-100 px-3.5 py-2.5 text-xs font-bold text-slate-800 transition-colors hover:bg-slate-200 whitespace-nowrap"
+                    >
+                      <Grid2x2 className="h-4 w-4 text-sky-600" />
+                      <span>Levels</span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInspecting3D(false);
-                    engineRef.current?.nextStage();
-                  }}
-                  className="font-display flex items-center gap-1.5 rounded-2xl bg-amber-400 px-4 py-2.5 text-xs font-extrabold text-slate-900 shadow-sm transition-transform hover:scale-[1.03] hover:bg-amber-300 active:scale-95 whitespace-nowrap"
-                >
-                  <Play className="h-3.5 w-3.5 fill-slate-900" />
-                  <span>Wash Another Image</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => playRandomFolderLevel()}
+                      className="flex items-center gap-1.5 rounded-2xl bg-sky-100 px-3.5 py-2.5 text-xs font-bold text-sky-900 transition-colors hover:bg-sky-200 whitespace-nowrap"
+                    >
+                      <Shuffle className="h-4 w-4" />
+                      <span>Random level</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={playNextFolderLevel}
+                      className="font-display flex items-center gap-1.5 rounded-2xl bg-amber-400 px-4 py-2.5 text-xs font-extrabold text-slate-900 shadow-sm transition-transform hover:scale-[1.03] hover:bg-amber-300 active:scale-95 whitespace-nowrap"
+                    >
+                      <SkipForward className="h-3.5 w-3.5 fill-slate-900" />
+                      <span>Next level</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={triggerFileUpload}
+                      className="flex items-center gap-1.5 rounded-2xl bg-sky-100 px-3.5 py-2.5 text-xs font-bold text-sky-900 transition-colors hover:bg-sky-200 whitespace-nowrap"
+                    >
+                      <Upload className="h-4 w-4" />
+                      <span>Upload Image</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInspecting3D(false);
+                        engineRef.current?.nextStage();
+                      }}
+                      className="font-display flex items-center gap-1.5 rounded-2xl bg-amber-400 px-4 py-2.5 text-xs font-extrabold text-slate-900 shadow-sm transition-transform hover:scale-[1.03] hover:bg-amber-300 active:scale-95 whitespace-nowrap"
+                    >
+                      <Play className="h-3.5 w-3.5 fill-slate-900" />
+                      <span>Wash Another Image</span>
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           )}

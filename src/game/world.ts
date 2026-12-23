@@ -87,6 +87,7 @@ export interface WashableArena {
   ) => PaintHitResult;
   isDirtyAt: (worldX: number, worldY: number, worldZ: number, surface?: HitSurfaceRef) => boolean;
   isStainAt: (worldX: number, worldY: number, worldZ: number, surface?: HitSurfaceRef) => boolean;
+  getSafeSpawnPosition: (playerRadius?: number) => { x: number; z: number };
   applyWaveReveal: (radiusWorld: number, centerX: number, centerZ: number) => void;
   fillAllClean: () => void;
   resetGrime: () => void;
@@ -182,9 +183,40 @@ function rectsOverlap(a: PlacedRect, b: PlacedRect, pad: number): boolean {
   );
 }
 
+/** Distance from point (px, pz) to segment (ax, az) -> (bx, bz) */
+function distToSegmentSq(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): number {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const wx = px - ax;
+  const wz = pz - az;
+  const lenSq = vx * vx + vz * vz;
+  const t = lenSq > 0 ? Math.max(0, Math.min(1, (wx * vx + wz * vz) / lenSq)) : 0;
+  const cx = ax + t * vx;
+  const cz = az + t * vz;
+  const dx = px - cx;
+  const dz = pz - cz;
+  return dx * dx + dz * dz;
+}
+
+function getDefaultSpawnCoord(arenaW: number, arenaD: number): { x: number; z: number } {
+  const halfW = arenaW / 2;
+  const halfD = arenaD / 2;
+  return {
+    x: -halfW + Math.min(3.2, arenaW * 0.24),
+    z: halfD - Math.min(2.8, arenaD * 0.24),
+  };
+}
+
 /**
  * Generates a balanced, medium-density architectural arena inside any rectangular
- * arenaW × arenaD footprint with a reserved lower-left spawn corner.
+ * arenaW × arenaD footprint with a guaranteed clear spawn pocket & escape corridor.
  */
 function generateRandomBlockSpecs(
   seed: number,
@@ -197,11 +229,13 @@ function generateRandomBlockSpecs(
   const specs: ArenaBlockSpec[] = [];
   const footprints: PlacedRect[] = [];
 
-  // Dynamic spawn corner pocket in lower-left (-halfW, +halfD)
+  const spawn = getDefaultSpawnCoord(arenaW, arenaD);
+
+  // Guaranteed clear spawn corner pocket in lower-left (-halfW, +halfD)
   const spawnKeepOut: PlacedRect = {
     minX: -halfW,
-    maxX: -halfW + Math.min(6.6, arenaW * 0.34),
-    minZ: halfD - Math.min(6.6, arenaD * 0.34),
+    maxX: Math.min(halfW - 2, spawn.x + 3.4),
+    minZ: Math.max(-halfD + 2, spawn.z - 3.4),
     maxZ: halfD,
   };
 
@@ -210,6 +244,17 @@ function generateRandomBlockSpecs(
   const maxBoundX = halfW - margin;
   const minBoundZ = -halfD + margin;
   const maxBoundZ = halfD - margin;
+
+  // Keep a walkable escape corridor from spawn toward the center so the player is never boxed in
+  const blocksSpawnCorridor = (rect: PlacedRect): boolean => {
+    const cx = (rect.minX + rect.maxX) * 0.5;
+    const cz = (rect.minZ + rect.maxZ) * 0.5;
+    const halfDiag = Math.hypot((rect.maxX - rect.minX) * 0.5, (rect.maxZ - rect.minZ) * 0.5);
+    const minClear = 1.55 + halfDiag * 0.65;
+    // Corridor runs from spawn halfway toward arena center
+    const d2 = distToSegmentSq(cx, cz, spawn.x, spawn.z, spawn.x * 0.35, spawn.z * 0.35);
+    return d2 < minClear * minClear;
+  };
 
   const canPlace = (rect: PlacedRect, pad: number): boolean => {
     if (
@@ -221,6 +266,9 @@ function generateRandomBlockSpecs(
       return false;
     }
     if (rectsOverlap(rect, spawnKeepOut, 0.35)) {
+      return false;
+    }
+    if (blocksSpawnCorridor(rect)) {
       return false;
     }
     for (const fp of footprints) {
@@ -1484,6 +1532,51 @@ export function createWashableArena(
     return stainMask[idx] === 1 && coverage[idx] < 0.92;
   };
 
+  /** Returns a guaranteed unobstructed spawn coordinate with generous clearance from all blocks */
+  const getSafeSpawnPosition = (playerRadius = 0.42): { x: number; z: number } => {
+    const clearance = playerRadius + 0.55;
+    const preferred = getDefaultSpawnCoord(currentW, currentD);
+    const isSpotClear = (px: number, pz: number): boolean => {
+      if (
+        px < -currentHalfW + clearance ||
+        px > currentHalfW - clearance ||
+        pz < -currentHalfD + clearance ||
+        pz > currentHalfD - clearance
+      ) {
+        return false;
+      }
+      for (const c of colliders) {
+        if (
+          px + clearance > c.minX &&
+          px - clearance < c.maxX &&
+          pz + clearance > c.minZ &&
+          pz - clearance < c.maxZ
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    if (isSpotClear(preferred.x, preferred.z)) {
+      return preferred;
+    }
+
+    // Defensive outward spiral search if an extreme aspect ratio ever crowded preferred spawn
+    for (let ring = 1; ring <= 16; ring++) {
+      const step = ring * 0.75;
+      for (let a = 0; a < 16; a++) {
+        const ang = (a / 16) * Math.PI * 2;
+        const px = preferred.x + Math.cos(ang) * step;
+        const pz = preferred.z + Math.sin(ang) * step;
+        if (isSpotClear(px, pz)) {
+          return { x: px, z: pz };
+        }
+      }
+    }
+    return preferred;
+  };
+
   const applyWaveReveal = (radiusWorld: number, centerX: number, centerZ: number): void => {
     uniforms.uWaveActive.value = 1;
     uniforms.uWaveRadius.value = radiusWorld;
@@ -1613,6 +1706,7 @@ export function createWashableArena(
     paintWorldHit,
     isDirtyAt,
     isStainAt,
+    getSafeSpawnPosition,
     applyWaveReveal,
     fillAllClean,
     resetGrime,

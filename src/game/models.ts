@@ -1,28 +1,11 @@
 import * as THREE from 'three';
 import { NOZZLES, type NozzleId } from './types';
 
-function createContactShadowTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 128;
-  const ctx = c.getContext('2d')!;
-  const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
-  grad.addColorStop(0, 'rgba(15, 23, 42, 0.42)');
-  grad.addColorStop(0.55, 'rgba(15, 23, 42, 0.16)');
-  grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 128, 128);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
 export interface FirstPersonWand {
   /** Root mounted inside camera space (faces down -Z) */
   group: THREE.Group;
   swayPivot: THREE.Group;
   muzzlePoint: THREE.Object3D;
-  hoseAnchor: THREE.Object3D;
   nozzleMat: THREE.MeshStandardMaterial;
   setNozzle: (id: NozzleId) => void;
   dispose: () => void;
@@ -97,15 +80,6 @@ export function createFirstPersonWand(): FirstPersonWand {
   trigger.position.set(0, -0.035, -0.035);
   trigger.rotation.x = 0.18;
   swayPivot.add(trigger);
-
-  // Brass bottom hose coupler & world anchor
-  const hoseFitting = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.028, 0.09, 12), brassMat);
-  hoseFitting.position.set(0, -0.185, 0.05);
-  swayPivot.add(hoseFitting);
-
-  const hoseAnchor = new THREE.Object3D();
-  hoseAnchor.position.set(0, -0.23, 0.05);
-  swayPivot.add(hoseAnchor);
 
   // Molded yellow & dark gun receiver
   const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.095, 0.29), yellowShellMat);
@@ -183,173 +157,7 @@ export function createFirstPersonWand(): FirstPersonWand {
     });
   };
 
-  return { group, swayPivot, muzzlePoint, hoseAnchor, nozzleMat, setNozzle, dispose };
-}
-
-export interface PressureWasherUnit {
-  group: THREE.Group;
-  outletAnchor: THREE.Object3D;
-  dispose: () => void;
-}
-
-export function createPressureWasherUnit(): PressureWasherUnit {
-  const group = new THREE.Group();
-
-  const yellowMat = new THREE.MeshStandardMaterial({
-    color: 0xfacc15,
-    roughness: 0.34,
-    metalness: 0.06,
-  });
-  const blackMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.72,
-    metalness: 0.2,
-  });
-  const rubberMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    roughness: 0.9,
-    metalness: 0.04,
-  });
-  const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    roughness: 0.16,
-    metalness: 0.94,
-  });
-  const brassMat = new THREE.MeshStandardMaterial({
-    color: 0xd97706,
-    roughness: 0.25,
-    metalness: 0.88,
-  });
-
-  const base = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.14, 1.38), blackMat);
-  base.position.set(0, 0.34, 0);
-  base.castShadow = true;
-  base.receiveShadow = true;
-  group.add(base);
-
-  const wheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.16, 18);
-  const hubGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.19, 12);
-  [-0.64, 0.64].forEach((x) => {
-    const wheel = new THREE.Mesh(wheelGeo, rubberMat);
-    wheel.rotation.z = Math.PI / 2;
-    wheel.position.set(x, 0.32, -0.34);
-    wheel.castShadow = true;
-    group.add(wheel);
-
-    const hub = new THREE.Mesh(hubGeo, yellowMat);
-    hub.rotation.z = Math.PI / 2;
-    hub.position.set(x, 0.32, -0.34);
-    group.add(hub);
-  });
-
-  [-0.42, 0.42].forEach((x) => {
-    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.28, 10), rubberMat);
-    foot.position.set(x, 0.14, 0.48);
-    foot.castShadow = true;
-    group.add(foot);
-  });
-
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.86, 1.06), yellowMat);
-  body.position.set(0, 0.82, -0.05);
-  body.castShadow = true;
-  body.receiveShadow = true;
-  group.add(body);
-
-  const topCap = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.18, 0.84), yellowMat);
-  topCap.position.set(0, 1.32, -0.05);
-  topCap.castShadow = true;
-  group.add(topCap);
-
-  for (let i = 0; i < 4; i++) {
-    const slat = new THREE.Mesh(new THREE.BoxGeometry(1.01, 0.055, 0.42), blackMat);
-    slat.position.set(0, 0.62 + i * 0.12, -0.05);
-    group.add(slat);
-  }
-
-  const dialBezel = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.06, 16), chromeMat);
-  dialBezel.rotation.x = Math.PI / 2;
-  dialBezel.position.set(0, 0.96, 0.49);
-  group.add(dialBezel);
-
-  const dialCanvas = document.createElement('canvas');
-  dialCanvas.width = 64;
-  dialCanvas.height = 64;
-  const dCtx = dialCanvas.getContext('2d')!;
-  dCtx.fillStyle = '#f8fafc';
-  dCtx.beginPath();
-  dCtx.arc(32, 32, 30, 0, Math.PI * 2);
-  dCtx.fill();
-  dCtx.strokeStyle = '#ef4444';
-  dCtx.lineWidth = 5;
-  dCtx.beginPath();
-  dCtx.arc(32, 32, 22, -Math.PI * 0.25, Math.PI * 0.15);
-  dCtx.stroke();
-  dCtx.strokeStyle = '#0f172a';
-  dCtx.lineWidth = 4;
-  dCtx.beginPath();
-  dCtx.moveTo(32, 32);
-  dCtx.lineTo(48, 22);
-  dCtx.stroke();
-  const dialTex = new THREE.CanvasTexture(dialCanvas);
-  dialTex.colorSpace = THREE.SRGBColorSpace;
-  const dialFace = new THREE.Mesh(
-    new THREE.CircleGeometry(0.105, 16),
-    new THREE.MeshBasicMaterial({ map: dialTex }),
-  );
-  dialFace.position.set(0, 0.96, 0.525);
-  group.add(dialFace);
-
-  const manifold = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.24, 12), brassMat);
-  manifold.rotation.x = Math.PI / 2;
-  manifold.position.set(0.24, 0.55, 0.62);
-  group.add(manifold);
-
-  const outletAnchor = new THREE.Object3D();
-  outletAnchor.position.set(0.24, 0.55, 0.74);
-  group.add(outletAnchor);
-
-  const handleCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.42, 0.42, -0.58),
-    new THREE.Vector3(-0.42, 1.85, -0.74),
-    new THREE.Vector3(0.42, 1.85, -0.74),
-    new THREE.Vector3(0.42, 0.42, -0.58),
-  ]);
-  const handleBar = new THREE.Mesh(new THREE.TubeGeometry(handleCurve, 20, 0.048, 10, false), chromeMat);
-  handleBar.castShadow = true;
-  group.add(handleBar);
-
-  const gripSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.62, 10), rubberMat);
-  gripSleeve.rotation.z = Math.PI / 2;
-  gripSleeve.position.set(0, 1.85, -0.74);
-  group.add(gripSleeve);
-
-  const shadowTex = createContactShadowTexture();
-  const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.4, 2.4),
-    new THREE.MeshBasicMaterial({
-      map: shadowTex,
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.75,
-    }),
-  );
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.02;
-  group.add(shadow);
-
-  const dispose = (): void => {
-    dialTex.dispose();
-    shadowTex.dispose();
-    group.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        mats.forEach((m) => m.dispose());
-      }
-    });
-  };
-
-  return { group, outletAnchor, dispose };
+  return { group, swayPivot, muzzlePoint, nozzleMat, setNozzle, dispose };
 }
 
 export interface EnvironmentRig {
