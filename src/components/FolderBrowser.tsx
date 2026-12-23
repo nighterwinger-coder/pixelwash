@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -37,6 +37,33 @@ interface FolderBrowserProps {
   onRandomLevel: (town?: FolderTown) => void;
   onChooseFolder: () => void;
   onClose: () => void;
+}
+
+function SolvedLevelThumbnail({ file, alt }: { file: File; alt: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [file]);
+
+  if (!url) {
+    return <div className="aspect-[3/4] w-full rounded-xl bg-emerald-100/70" />;
+  }
+
+  return (
+    <img
+      src={url}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      draggable={false}
+      className="aspect-[3/4] w-full rounded-xl object-cover shadow-sm"
+    />
+  );
 }
 
 export function FolderBrowser({
@@ -224,7 +251,7 @@ export function FolderBrowser({
               })}
             </div>
           ) : activeTown ? (
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
+            <div className="grid grid-flow-row-dense grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
               {visibleLevels.map((entry) => {
                 const record = progress[entry.key];
                 const solved = Boolean(record?.solved);
@@ -234,10 +261,10 @@ export function FolderBrowser({
                     type="button"
                     onClick={() => onPlayLevel(entry, activeTown)}
                     title={solved ? entry.filename : `Level ${entry.levelNumber}`}
-                    className={`flex min-h-[76px] flex-col items-center justify-between rounded-2xl border px-2 py-2.5 text-center transition-all hover:scale-[1.03] hover:shadow-md active:scale-95 ${
+                    className={`flex flex-col items-center justify-between rounded-2xl border px-2 py-2.5 text-center transition-all hover:scale-[1.03] hover:shadow-md active:scale-95 ${
                       solved
-                        ? 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100'
-                        : 'border-slate-200 bg-slate-50 hover:border-sky-300 hover:bg-sky-50'
+                        ? 'row-span-2 min-h-[164px] border-emerald-200 bg-emerald-50 hover:bg-emerald-100'
+                        : 'min-h-[78px] border-slate-200 bg-slate-50 hover:border-sky-300 hover:bg-sky-50'
                     }`}
                   >
                     <div className="flex w-full items-center justify-between text-[11px] font-bold">
@@ -250,14 +277,17 @@ export function FolderBrowser({
                     </div>
 
                     {solved ? (
-                      <>
-                        <div className="w-full truncate text-[10px] font-bold text-slate-800">
-                          {entry.filename}
+                      <div className="mt-1.5 flex w-full flex-1 flex-col items-center justify-between gap-1.5">
+                        <SolvedLevelThumbnail file={entry.file} alt={entry.filename} />
+                        <div className="w-full">
+                          <div className="w-full truncate text-[10px] font-bold text-slate-800">
+                            {entry.filename}
+                          </div>
+                          <div className="font-mono-num text-[10px] font-semibold text-emerald-700">
+                            {formatTime(record.bestTimeSec)}
+                          </div>
                         </div>
-                        <div className="font-mono-num text-[10px] font-semibold text-emerald-700">
-                          {formatTime(record.bestTimeSec)}
-                        </div>
-                      </>
+                      </div>
                     ) : (
                       <>
                         <Sparkles className="h-4 w-4 text-slate-300" />

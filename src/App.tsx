@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   Box,
   Check,
@@ -21,6 +21,7 @@ import {
 import { FolderBrowser, LEVELS_PER_PAGE } from './components/FolderBrowser';
 import { MenuBackdrop } from './components/MenuBackdrop';
 import { PixelWashEngine } from './game/PixelWashEngine';
+import { renderPresetArtwork } from './game/imageProcessor';
 import {
   getFolderLevelKey,
   loadFolderProgress,
@@ -102,6 +103,21 @@ export default function App() {
   const [touchNoticeDismissed, setTouchNoticeDismissed] = useState(false);
 
   const [menuPanel, setMenuPanel] = useState<'none' | 'stages' | 'settings'>('none');
+
+  const solvedStagesKey = hud.solvedStages.join(',');
+  const solvedStageThumbs = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (!solvedStagesKey) return map;
+    for (const id of solvedStagesKey.split(',')) {
+      const preset = STAGE_PRESETS.find((s) => s.id === id);
+      if (!preset) continue;
+      const prepared = renderPresetArtwork(preset.id);
+      map[preset.id] = prepared.originalCanvas.toDataURL('image/jpeg', 0.82);
+      prepared.originalCanvas.width = 0;
+      prepared.originalCanvas.height = 0;
+    }
+    return map;
+  }, [solvedStagesKey]);
 
   const [folderLibrary, setFolderLibrary] = useState<FolderLibrary | null>(null);
   const [folderProgress, setFolderProgress] = useState<FolderProgressMap>(() =>
@@ -535,6 +551,7 @@ export default function App() {
                       const label = isSolved
                         ? `Stage ${st.stageNumber} · ${st.revealName}`
                         : `Stage ${st.stageNumber}`;
+                      const thumbUrl = isSolved ? solvedStageThumbs[st.id] : undefined;
                       return (
                         <button
                           key={st.id}
@@ -544,20 +561,31 @@ export default function App() {
                             engineRef.current?.startGame(false);
                             setMenuPanel('none');
                           }}
-                          className={`flex items-center justify-between rounded-2xl border px-4 py-3.5 text-left transition-all ${
+                          className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition-all ${
                             isSelected
                               ? 'border-[#1d4e9b] bg-[#1d4e9b]/8 text-[#153a75]'
-                              : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-[#1d4e9b]/50 hover:bg-white'
+                              : isSolved
+                                ? 'border-emerald-200 bg-emerald-50 text-slate-800 hover:border-emerald-300 hover:bg-emerald-100/70'
+                                : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-[#1d4e9b]/50 hover:bg-white'
                           }`}
                         >
-                          <span className="font-display text-sm font-extrabold">{label}</span>
+                          <div className="flex min-w-0 items-center gap-3">
+                            {thumbUrl && (
+                              <img
+                                src={thumbUrl}
+                                alt={st.revealName}
+                                className="aspect-[3/4] w-12 shrink-0 rounded-xl object-cover shadow-sm"
+                              />
+                            )}
+                            <span className="font-display truncate text-sm font-extrabold">{label}</span>
+                          </div>
                           {isSolved ? (
-                            <span className="flex items-center gap-1 text-xs font-bold text-emerald-600">
+                            <span className="flex shrink-0 items-center gap-1 text-xs font-bold text-emerald-600">
                               <Check className="h-4 w-4" strokeWidth={3} />
                               <span>Solved</span>
                             </span>
                           ) : (
-                            <span className="text-xs font-semibold text-slate-400">Play →</span>
+                            <span className="shrink-0 text-xs font-semibold text-slate-400">Play →</span>
                           )}
                         </button>
                       );
@@ -671,7 +699,7 @@ export default function App() {
                   <div className="border-t border-slate-100 pt-4 text-xs text-slate-500">
                     <div className="font-bold text-slate-700">Controls</div>
                     <p className="mt-1">
-                      WASD Move · Mouse Aim &amp; Wash · Space Jump · 1–3 Nozzle · Esc/P Pause
+                      WASD Move · Mouse Aim &amp; Wash · Space Jump · 1–3 Nozzle · Alt Cursor · Esc/P Pause
                     </p>
                   </div>
                 </div>
@@ -954,7 +982,7 @@ export default function App() {
             <div className="rounded-xl bg-[#153a75]/86 px-3.5 py-1.5 text-[11px] font-semibold text-blue-50 shadow-md whitespace-nowrap">
               {hud.pointerLockFailed
                 ? 'WASD Move · Space Jump · Drag Aim & Wash'
-                : 'WASD Move · Space Jump · Mouse Aim & Wash · Esc Pause'}
+                : 'WASD Move · Space Jump · Mouse Aim & Wash · Alt Cursor · Esc Pause'}
             </div>
 
             {/* Bottom-right circular nozzle cluster echoing PowerWash tool wheel */}

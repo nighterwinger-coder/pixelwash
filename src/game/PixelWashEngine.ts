@@ -228,6 +228,7 @@ export class PixelWashEngine {
   private lastDragY = 0;
   private hasDragOrigin = false;
   private ignoreLookUntil = 0;
+  private altCursorMode = false;
 
   private raycaster = new THREE.Raycaster();
   private hasHit = false;
@@ -585,6 +586,7 @@ export class PixelWashEngine {
     this.ignoreLookUntil = performance.now() + POINTER_LOCK_IGNORE_MS;
     this.hasDragOrigin = false;
     if (locked) {
+      this.altCursorMode = false;
       this.pointerLockFailed = false;
       if (this.mode === 'paused') {
         this.mode = 'playing';
@@ -592,8 +594,8 @@ export class PixelWashEngine {
     } else {
       this.isPointerDown = false;
       this.audio.setSprayState(false, this.nozzle);
-      // Automatically open Pause Menu when player presses Esc to unlock FPS cursor
-      if (this.mode === 'playing') {
+      // Keep playing with visible cursor if player pressed Alt; otherwise Esc opens Pause Menu
+      if (this.mode === 'playing' && !this.altCursorMode) {
         this.pauseGame();
         return;
       }
@@ -672,6 +674,23 @@ export class PixelWashEngine {
     }
 
     if (this.mode === 'playing') {
+      if (e.code === 'AltLeft' || e.code === 'AltRight' || e.key === 'Alt') {
+        e.preventDefault();
+        if (!e.repeat) {
+          if (this.pointerLocked) {
+            this.altCursorMode = true;
+            this.isPointerDown = false;
+            this.audio.setSprayState(false, this.nozzle);
+            this.exitPointerLock();
+            this.hudDirty = true;
+            this.emitHud(true);
+          } else if (this.altCursorMode) {
+            this.altCursorMode = false;
+            this.requestPointerLock();
+          }
+        }
+        return;
+      }
       if (e.code === 'Space' && !e.repeat) {
         this.jumpBufferTimer = 0.14;
       }
@@ -832,6 +851,7 @@ export class PixelWashEngine {
   public pauseGame(): void {
     if (this.mode !== 'playing') return;
     this.mode = 'paused';
+    this.altCursorMode = false;
     this.keys.clear();
     this.isPointerDown = false;
     this.washAccum = 0;
@@ -847,6 +867,7 @@ export class PixelWashEngine {
     if (this.mode !== 'paused') return;
     this.audio.unlock();
     this.mode = 'playing';
+    this.altCursorMode = false;
     this.keys.clear();
     this.isPointerDown = false;
     this.hasDragOrigin = false;
@@ -862,6 +883,7 @@ export class PixelWashEngine {
     this.cancelPendingImageLoad();
     this.folderLoading = false;
     this.folderError = null;
+    this.altCursorMode = false;
     this.keys.clear();
     this.isPointerDown = false;
     this.isPreviewReveal = false;
@@ -888,6 +910,7 @@ export class PixelWashEngine {
       this.seedStarterSplash();
     }
     this.mode = 'playing';
+    this.altCursorMode = false;
     this.revealInspect3D = false;
     this.revealPreviewStyle = 'original';
     this.arena.uniforms.uOriginalBlend.value = 0;
