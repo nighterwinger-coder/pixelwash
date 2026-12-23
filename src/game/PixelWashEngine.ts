@@ -113,17 +113,43 @@ function createSoftMistTexture(): THREE.CanvasTexture {
 
 function createSkyBackdropTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
+  c.width = 1024;
+  c.height = 512;
   const ctx = c.getContext('2d')!;
-  const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0, '#7cb9e8');
-  grad.addColorStop(0.55, '#cce6f8');
-  grad.addColorStop(1, '#eaf3ea');
+  const grad = ctx.createLinearGradient(0, 0, 0, 512);
+  grad.addColorStop(0.0, '#1f6ec4');
+  grad.addColorStop(0.32, '#4a98e0');
+  grad.addColorStop(0.50, '#a9d2f2');
+  grad.addColorStop(0.58, '#d4e6f5');
+  grad.addColorStop(1.0, '#8d9298');
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillRect(0, 0, 1024, 512);
+
+  // Soft sunlit cumulus clouds along upper sky hemisphere
+  let seed = 4242;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 24; i++) {
+    const cx = rand() * 1024;
+    const cy = 70 + rand() * 150;
+    const puffs = 4 + Math.floor(rand() * 4);
+    for (let p = 0; p < puffs; p++) {
+      const px = cx + (p - puffs / 2) * (16 + rand() * 18);
+      const py = cy + (rand() - 0.5) * 18;
+      const rx = 24 + rand() * 34;
+      const ry = 11 + rand() * 14;
+      ctx.fillStyle = `rgba(255, 255, 255, ${0.22 + rand() * 0.28})`;
+      ctx.beginPath();
+      ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.mapping = THREE.EquirectangularReflectionMapping;
   return tex;
 }
 
@@ -345,7 +371,7 @@ export class PixelWashEngine {
     this.scene = new THREE.Scene();
     this.skyTex = createSkyBackdropTexture();
     this.scene.background = this.skyTex;
-    this.fog = new THREE.FogExp2(0xd8ebf7, 0.0095);
+    this.fog = new THREE.FogExp2(0xc4ddf4, 0.0058);
     this.scene.fog = this.fog;
 
     const w = this.container.clientWidth || window.innerWidth;
@@ -363,10 +389,10 @@ export class PixelWashEngine {
     roomEnv.dispose();
     pmremGenerator.dispose();
 
-    this.hemiLight = new THREE.HemisphereLight(0xcbe8ff, 0x7c8a6c, 0.85);
+    this.hemiLight = new THREE.HemisphereLight(0xbbe0ff, 0x7a7f84, 0.92);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfff4dd, 2.0);
+    this.keyLight = new THREE.DirectionalLight(0xfff5e2, 2.15);
     this.keyLight.position.set(16, 26, 14);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.width = 2048;
@@ -1077,7 +1103,7 @@ export class PixelWashEngine {
     this.arena.uniforms.uRevealBoost.value = 0;
     this.arena.uniforms.uOriginalBlend.value = 0;
 
-    this.fog.density = 0.0095;
+    this.fog.density = 0.0058;
     this.hemiLight.intensity = 0.85;
     this.keyLight.intensity = 2.0;
 
@@ -1186,7 +1212,7 @@ export class PixelWashEngine {
     this.isPreviewReveal = false;
     this.revealPreviewStyle = 'original';
     this.revealTimer = 0;
-    this.fog.density = 0.0095;
+    this.fog.density = 0.0058;
     this.hemiLight.intensity = 0.85;
     this.keyLight.intensity = 2.0;
     this.arena.uniforms.uRevealBoost.value = 0;
@@ -1654,7 +1680,7 @@ export class PixelWashEngine {
         7.5,
         dt,
       );
-      this.fog.density = THREE.MathUtils.damp(this.fog.density, 0.0095, 5.0, dt);
+      this.fog.density = THREE.MathUtils.damp(this.fog.density, 0.0058, 5.0, dt);
       this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, 0.9, 5.0, dt);
       this.keyLight.intensity = THREE.MathUtils.damp(this.keyLight.intensity, 1.9, 5.0, dt);
       return;
@@ -1701,7 +1727,7 @@ export class PixelWashEngine {
       );
     }
 
-    this.fog.density = THREE.MathUtils.lerp(0.0095, 0.0, ease);
+    this.fog.density = THREE.MathUtils.lerp(0.0058, 0.0, ease);
     this.hemiLight.intensity = THREE.MathUtils.lerp(0.85, 1.55, ease);
     this.keyLight.intensity = THREE.MathUtils.lerp(2.0, 0.95, ease);
 

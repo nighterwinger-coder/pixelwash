@@ -5,6 +5,11 @@
     --font-display: "Outfit", system-ui, sans-serif;
     --font-body: "DM Sans", system-ui, sans-serif;
     --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+    --pw-blue: #1d4e9b;
+    --pw-blue-dark: #153a75;
+    --pw-blue-bright: #2b68c4;
+    --pw-amber: #facc15;
+    --pw-orange: #f59e0b;
   }
 
   html,
@@ -16,7 +21,7 @@
     padding: 0;
     overflow: hidden;
     font-family: var(--font-body);
-    background-color: #d9ecfa;
+    background-color: #2f7ac7;
     user-select: none;
     -webkit-user-select: none;
   }
@@ -29,6 +34,21 @@
 .font-mono-num {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+.menu-text-shadow {
+  text-shadow: 0 2px 12px rgba(10, 28, 56, 0.42);
+}
+
+.menu-item-btn {
+  transition: color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.menu-item-btn:hover,
+.menu-item-btn:focus-visible {
+  color: #facc15;
+  transform: translateX(4px);
 }
 
 @keyframes sparkle-float {
@@ -69,5 +89,8 @@
   .sparkle-popup,
   .banner-rise {
     animation-duration: 1ms;
+  }
+  .menu-item-btn {
+    transition-duration: 1ms;
   }
 }

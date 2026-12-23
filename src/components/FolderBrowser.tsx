@@ -87,31 +87,31 @@ export function FolderBrowser({
   };
 
   return (
-    <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-900/48 p-3 sm:p-6">
+    <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#0c2345]/58 p-3 sm:p-6">
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl">
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-[#1d4e9b] px-5 py-4 text-white">
           <div className="flex min-w-0 items-center gap-3">
             {view === 'levels' && activeTown ? (
               <button
                 type="button"
                 onClick={onBackToTowns}
-                className="flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-200"
+                className="flex shrink-0 items-center gap-1.5 rounded-xl bg-white/15 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-white/25 whitespace-nowrap"
               >
                 <ArrowLeft className="h-4 w-4" />
                 <span>Towns</span>
               </button>
             ) : (
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-sky-100 text-sky-600">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white/15 text-amber-300">
                 <FolderOpen className="h-5 w-5" />
               </div>
             )}
 
             <div className="min-w-0">
-              <h2 className="font-display truncate text-xl font-extrabold text-slate-900">
+              <h2 className="font-display truncate text-xl font-extrabold text-white">
                 {view === 'levels' && activeTown ? activeTown.name : library.rootName}
               </h2>
-              <p className="font-mono-num text-xs font-semibold text-slate-500">
+              <p className="font-mono-num text-xs font-semibold text-blue-100">
                 {view === 'levels' && activeTown
                   ? `${activeTownSolved} / ${activeTown.levels.length} solved · All unlocked`
                   : `${library.towns.length} ${library.towns.length === 1 ? 'town' : 'towns'} · ${totalLibrarySolved} / ${library.totalLevels} solved`}
@@ -124,7 +124,7 @@ export function FolderBrowser({
               type="button"
               onClick={() => onRandomLevel(activeTown ?? undefined)}
               disabled={library.totalLevels === 0}
-              className="flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-extrabold text-slate-900 transition-colors hover:bg-amber-300 disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-extrabold text-slate-900 transition-colors hover:bg-amber-300 disabled:opacity-50 whitespace-nowrap"
             >
               <Shuffle className="h-3.5 w-3.5" />
               <span>Random level</span>
@@ -133,16 +133,16 @@ export function FolderBrowser({
             <button
               type="button"
               onClick={onChooseFolder}
-              className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-3.5 py-2 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-200"
+              className="flex items-center gap-1.5 rounded-xl bg-white/15 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-white/25 whitespace-nowrap"
             >
-              <FolderOpen className="h-3.5 w-3.5 text-sky-600" />
+              <FolderOpen className="h-3.5 w-3.5 text-amber-300" />
               <span>Change folder</span>
             </button>
 
             <button
               type="button"
               onClick={onClose}
-              className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-600 transition-colors hover:bg-slate-200"
+              className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/15 text-white transition-colors hover:bg-white/25"
               aria-label="Close folder browser"
             >
               <X className="h-4 w-4" />
