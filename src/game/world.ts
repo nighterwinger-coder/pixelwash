@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {
   COVERAGE_RES,
   DEFAULT_ARENA_DEPTH,
@@ -37,6 +38,8 @@ export interface WashableUniforms {
   uWallMaskMap: { value: THREE.CanvasTexture };
   uWallFanMaskMap: { value: THREE.CanvasTexture };
   uWallStainMap: { value: THREE.DataTexture };
+  uDirtyFloorMap: { value: THREE.CanvasTexture };
+  uDirtyWallTileMap: { value: THREE.CanvasTexture };
   uPreviewReveal: { value: number };
   uArenaW: { value: number };
   uArenaD: { value: number };
@@ -417,17 +420,175 @@ function generateRandomBlockSpecs(
   return specs;
 }
 
+function createDirtyFloorConcreteTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+
+  let seed = 4817;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  // Warm weathered concrete base
+  ctx.fillStyle = '#8b867d';
+  ctx.fillRect(0, 0, size, size);
+
+  // Soft blotchy grime & damp staining
+  for (let i = 0; i < 42; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 26 + rand() * 72;
+    const dark = rand() > 0.38;
+    const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+    g.addColorStop(0, dark ? 'rgba(66, 54, 42, 0.24)' : 'rgba(176, 170, 158, 0.16)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Fine mineral aggregate speckle
+  for (let i = 0; i < 4200; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const s = 1 + rand() * 2.2;
+    const lum = 88 + Math.floor(rand() * 88);
+    ctx.fillStyle = `rgba(${lum}, ${lum - 2}, ${lum - 6}, 0.22)`;
+    ctx.fillRect(x, y, s, s);
+  }
+
+  // Concrete slab expansion joints
+  ctx.strokeStyle = 'rgba(54, 50, 44, 0.42)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0, 2);
+  ctx.lineTo(size, 2);
+  ctx.moveTo(2, 0);
+  ctx.lineTo(2, size);
+  ctx.moveTo(0, size / 2);
+  ctx.lineTo(size, size / 2);
+  ctx.moveTo(size / 2, 0);
+  ctx.lineTo(size / 2, size);
+  ctx.stroke();
+
+  // Subtle branching hairline cracks
+  ctx.strokeStyle = 'rgba(42, 36, 30, 0.48)';
+  ctx.lineWidth = 1.5;
+  for (let k = 0; k < 5; k++) {
+    let cx = rand() * size;
+    let cy = rand() * size;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    for (let s = 0; s < 6; s++) {
+      cx += (rand() - 0.5) * 34;
+      cy += (rand() - 0.5) * 34;
+      ctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createDirtyWallTileTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+
+  let seed = 9183;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  // Recessed warm dark grout
+  ctx.fillStyle = '#6d685f';
+  ctx.fillRect(0, 0, size, size);
+
+  const tiles = 8;
+  const tilePx = size / tiles;
+  for (let row = 0; row < tiles; row++) {
+    for (let col = 0; col < tiles; col++) {
+      const jitter = Math.floor((rand() - 0.5) * 20);
+      const r = 214 + jitter;
+      const g = 208 + jitter;
+      const b = 196 + jitter;
+      const x = col * tilePx + 2.5;
+      const y = row * tilePx + 2.5;
+      const s = tilePx - 5;
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(x, y, s, s);
+
+      // Subtle ceramic bevel highlight
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(x, y, s, 2.5);
+      ctx.fillRect(x, y, 2.5, s);
+
+      // Grubby grime corner / dirt blotch
+      if (rand() > 0.35) {
+        const gx = x + rand() * s;
+        const gy = y + rand() * s;
+        const gr = 12 + rand() * 26;
+        const grad = ctx.createRadialGradient(gx, gy, 1, gx, gy, gr);
+        grad.addColorStop(0, 'rgba(84, 62, 42, 0.34)');
+        grad.addColorStop(1, 'rgba(84, 62, 42, 0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, y, s, s);
+      }
+
+      // Occasional hairline tile crack
+      if (rand() > 0.86) {
+        ctx.strokeStyle = 'rgba(62, 54, 46, 0.55)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(x + rand() * s, y + rand() * s);
+        ctx.lineTo(x + rand() * s, y + rand() * s);
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Subtle vertical water/dirt streaks
+  for (let i = 0; i < 18; i++) {
+    const sx = rand() * size;
+    const sw = 3 + rand() * 9;
+    const grad = ctx.createLinearGradient(sx, 0, sx, size);
+    grad.addColorStop(0, 'rgba(72, 56, 40, 0.14)');
+    grad.addColorStop(0.5, 'rgba(72, 56, 40, 0.04)');
+    grad.addColorStop(1, 'rgba(72, 56, 40, 0.2)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(sx, 0, sw, size);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function createWashableMaterial(
   uniforms: WashableUniforms,
   isFloor: boolean,
 ): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: isFloor ? 0.82 : 0.78,
+    roughness: isFloor ? 0.84 : 0.76,
     metalness: 0.04,
   });
 
-  mat.customProgramCacheKey = () => (isFloor ? 'pixelwash-floor-v5' : 'pixelwash-block-v5');
+  mat.customProgramCacheKey = () => (isFloor ? 'pixelwash-floor-v6' : 'pixelwash-block-v6');
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uRevealMap = uniforms.uRevealMap;
@@ -439,6 +600,8 @@ function createWashableMaterial(
     shader.uniforms.uWallMaskMap = uniforms.uWallMaskMap;
     shader.uniforms.uWallFanMaskMap = uniforms.uWallFanMaskMap;
     shader.uniforms.uWallStainMap = uniforms.uWallStainMap;
+    shader.uniforms.uDirtyFloorMap = uniforms.uDirtyFloorMap;
+    shader.uniforms.uDirtyWallTileMap = uniforms.uDirtyWallTileMap;
     shader.uniforms.uPreviewReveal = uniforms.uPreviewReveal;
     shader.uniforms.uArenaW = uniforms.uArenaW;
     shader.uniforms.uArenaD = uniforms.uArenaD;
@@ -477,6 +640,8 @@ function createWashableMaterial(
       uniform sampler2D uWallMaskMap;
       uniform sampler2D uWallFanMaskMap;
       uniform sampler2D uWallStainMap;
+      uniform sampler2D uDirtyFloorMap;
+      uniform sampler2D uDirtyWallTileMap;
       uniform float uPreviewReveal;
       uniform float uArenaW;
       uniform float uArenaD;
@@ -568,52 +733,71 @@ function createWashableMaterial(
       float isTop = step(0.5, abs(vPwWorldNormal.y));
       vec2 nCoord = isTop > 0.5 ? vPwWorldPos.xz : vec2(vPwWorldPos.x + vPwWorldPos.z, vPwWorldPos.y * 1.35);
 
-      // Rich, darker, browner, blotchier grime for strong contrast with clean artwork
-      float blotch = smoothstep(0.28, 0.74, pwFbm(nCoord * 0.34 + 1.9));
-      float coarse = pwFbm(nCoord * 0.62 + 3.7);
-      float fine = pwFbm(nCoord * 2.45 + 11.2);
-      float mudPatch = smoothstep(0.46, 0.74, pwFbm(nCoord * 0.85 - 4.1));
+      // Rich blotchy grime modulation blended over weathered concrete / grubby tile maps
+      float blotch = smoothstep(0.26, 0.74, pwFbm(nCoord * 0.36 + 1.9));
+      float mudPatch = smoothstep(0.46, 0.78, pwFbm(nCoord * 0.78 - 4.1));
+      vec3 dirtTint = mix(vec3(0.46, 0.38, 0.30), vec3(0.86, 0.80, 0.72), blotch);
 
-      vec3 grimeDeep = vec3(0.052, 0.036, 0.024);
-      vec3 grimeDark = vec3(0.112, 0.074, 0.044);
-      vec3 grimeMid  = vec3(0.215, 0.146, 0.088);
-      vec3 mudCol    = vec3(0.082, 0.054, 0.030);
-      vec3 dirtyCol  = mix(grimeDeep, grimeDark, coarse);
-      dirtyCol = mix(dirtyCol, grimeMid, blotch * 0.72 + fine * 0.28);
-      dirtyCol = mix(dirtyCol, mudCol, mudPatch * 0.68);
+      ${
+        isFloor
+          ? `
+        vec3 concreteTex = texture2D(uDirtyFloorMap, vPwWorldPos.xz * 0.19).rgb;
+        vec3 dirtyCol = concreteTex * dirtTint * 0.86;
+        dirtyCol = mix(dirtyCol, vec3(0.16, 0.11, 0.07), mudPatch * 0.52);
 
-      // Stubborn stains: clearly darker tar/soot patches removable only by 15° Fan
+        // Subtle wet puddle patches on unwashed concrete floor (reflect sky/sun via roughness)
+        float puddleNoise = pwFbm(vPwWorldPos.xz * 0.24 + vec2(5.1, -2.7));
+        float puddleMask = smoothstep(0.58, 0.72, puddleNoise) * (1.0 - isStain);
+        dirtyCol *= mix(1.0, 0.72, puddleMask * 0.78);
+      `
+          : `
+        vec3 roofConcrete = texture2D(uDirtyFloorMap, vPwWorldPos.xz * 0.21).rgb;
+        float wallU = abs(vPwWorldNormal.x) > 0.5 ? vPwWorldPos.z : vPwWorldPos.x;
+        vec3 tileTex = texture2D(uDirtyWallTileMap, vec2(wallU * 0.42, vPwWorldPos.y * 0.42)).rgb;
+
+        // Faded car-wash slate-blue base band along lower wall tiles
+        float blueBand = 1.0 - smoothstep(0.54, 0.60, vPwWorldPos.y);
+        vec3 wallBase = mix(tileTex, tileTex * vec3(0.42, 0.65, 0.86), blueBand * 0.88);
+        vec3 wallDirty = wallBase * mix(vec3(0.52, 0.42, 0.33), vec3(0.95, 0.90, 0.84), blotch);
+        wallDirty = mix(wallDirty, vec3(0.18, 0.12, 0.08), mudPatch * 0.48);
+
+        vec3 roofDirty = roofConcrete * dirtTint * 0.88;
+        vec3 dirtyCol = mix(wallDirty, roofDirty, isTop);
+      `
+      }
+
+      // Stubborn stains: unmistakable dark oily tar/soot patches removable only by 15° Fan
       float stainGrain = pwFbm(nCoord * 2.8 + 7.4);
-      vec3 stainCol = mix(vec3(0.016, 0.014, 0.018), vec3(0.042, 0.034, 0.032), stainGrain);
-      dirtyCol = mix(dirtyCol, stainCol, isStain * 0.96);
-      dirtyCol *= 1.0 - stainRim * 0.42;
+      vec3 stainCol = mix(vec3(0.018, 0.015, 0.018), vec3(0.052, 0.042, 0.036), stainGrain);
+      dirtyCol = mix(dirtyCol, stainCol, isStain * 0.95);
+      dirtyCol *= 1.0 - stainRim * 0.46;
 
-      float baseAo = mix(1.0, mix(0.76, 1.0, clamp(vPwWorldPos.y / 1.4, 0.0, 1.0)), 1.0 - uRevealBoost * 0.85);
+      float baseAo = mix(1.0, mix(0.76, 1.0, clamp(vPwWorldPos.y / 1.2, 0.0, 1.0)), 1.0 - uRevealBoost * 0.88);
       dirtyCol *= baseAo;
 
       ${
         isFloor
           ? `
         vec2 tileGrid = abs(fract((vPwWorldPos.xz + vec2(uHalfW, uHalfD)) * 0.5 - 0.5) - 0.5);
-        float grout = 1.0 - smoothstep(0.0, 0.032, min(tileGrid.x, tileGrid.y));
-        dirtyCol *= 1.0 - grout * 0.34;
-        revealCol *= 1.0 - grout * mix(0.09, 0.0, uRevealBoost);
+        float grout = 1.0 - smoothstep(0.0, 0.025, min(tileGrid.x, tileGrid.y));
+        dirtyCol *= 1.0 - grout * 0.18;
+        revealCol *= 1.0 - grout * mix(0.05, 0.0, uRevealBoost);
       `
           : `
-        float sideShade = mix(0.84, 1.0, isTop);
+        float sideShade = mix(0.88, 1.0, isTop);
         revealCol *= mix(sideShade, 1.0, uRevealBoost);
       `
       }
 
       float wetEdge = smoothstep(0.08, 0.42, cleanFactor) * (1.0 - smoothstep(0.58, 0.94, cleanFactor));
       float foamNoise = pwNoise(nCoord * 5.2 + uTime * 0.8);
-      vec3 foamCol = vec3(0.88, 0.96, 1.0);
+      vec3 foamCol = vec3(0.90, 0.96, 1.0);
 
       vec3 finalAlbedo = mix(dirtyCol, revealCol, smoothstep(0.18, 0.82, cleanFactor));
-      finalAlbedo = mix(finalAlbedo, foamCol, wetEdge * (0.28 + 0.25 * foamNoise) * (1.0 - uRevealBoost));
+      finalAlbedo = mix(finalAlbedo, foamCol, wetEdge * (0.28 + 0.24 * foamNoise) * (1.0 - uRevealBoost));
       finalAlbedo = mix(finalAlbedo, vec3(0.45, 0.90, 1.0), waveRing * 0.72);
 
-      diffuseColor.rgb *= mix(finalAlbedo, revealCol, uRevealBoost * 0.48);
+      diffuseColor.rgb *= mix(finalAlbedo, revealCol, uRevealBoost * 0.52);
     `;
 
     const roughReplace = `
@@ -627,6 +811,7 @@ function createWashableMaterial(
           ? `
         float rStain = smoothstep(0.32, 0.68, texture2D(uStainMap, rUv).r);
         float rMaskRaw = mix(texture2D(uMaskMap, rUv).r, texture2D(uFanMaskMap, rUv).r, rStain);
+        float rPuddle = smoothstep(0.58, 0.72, pwFbm(vPwWorldPos.xz * 0.24 + vec2(5.1, -2.7))) * (1.0 - rStain);
       `
           : `
         float rUseWall = step(0.0001, vPwWallRect.z);
@@ -640,8 +825,8 @@ function createWashableMaterial(
       `
       }
       float rMask = max(rMaskRaw, max(uWaveActive, uPreviewReveal));
-      float dirtyRough = mix(0.95, 0.42, rStain); // oily sheen helps stubborn stains stand out
-      roughnessFactor = mix(dirtyRough, ${isFloor ? '0.46' : '0.40'}, rMask);
+      float dirtyRough = ${isFloor ? 'mix(mix(0.92, 0.07, rPuddle), 0.28, rStain)' : 'mix(0.84, 0.28, rStain)'};
+      roughnessFactor = mix(dirtyRough, ${isFloor ? '0.44' : '0.38'}, rMask);
       roughnessFactor = mix(roughnessFactor, 0.88, uRevealBoost);
     `;
 
@@ -754,6 +939,9 @@ export function createWashableArena(
   wallStainTexture.flipY = false;
   wallStainTexture.needsUpdate = true;
 
+  const dirtyFloorTexture = createDirtyFloorConcreteTexture();
+  const dirtyWallTileTexture = createDirtyWallTileTexture();
+
   const uniforms: WashableUniforms = {
     uRevealMap: { value: initialRevealTexture },
     uOriginalMap: { value: initialOriginalTexture },
@@ -764,6 +952,8 @@ export function createWashableArena(
     uWallMaskMap: { value: wallMaskTexture },
     uWallFanMaskMap: { value: wallFanMaskTexture },
     uWallStainMap: { value: wallStainTexture },
+    uDirtyFloorMap: { value: dirtyFloorTexture },
+    uDirtyWallTileMap: { value: dirtyWallTileTexture },
     uPreviewReveal: { value: 0 },
     uArenaW: { value: currentW },
     uArenaD: { value: currentD },
@@ -1067,9 +1257,9 @@ export function createWashableArena(
     wallStainTexture.needsUpdate = true;
   };
 
-  /** Writes per-vertex aWallUvRect & aWallLocalUv attributes onto a BoxGeometry */
+  /** Writes per-vertex aWallUvRect & aWallLocalUv attributes onto block geometry */
   const assignWallAtlasAttributes = (
-    geo: THREE.BoxGeometry,
+    geo: THREE.BufferGeometry,
     spec: ArenaBlockSpec,
     faces: Record<WallFaceDir, WallFaceRecord>,
   ): void => {
@@ -1152,7 +1342,7 @@ export function createWashableArena(
     const pendingBlocks: Array<{
       spec: ArenaBlockSpec;
       mesh: THREE.Mesh;
-      geo: THREE.BoxGeometry;
+      geo: THREE.BufferGeometry;
       faces: Record<WallFaceDir, WallFaceRecord>;
     }> = [];
 
@@ -1188,7 +1378,8 @@ export function createWashableArena(
     };
 
     for (const s of specs) {
-      const geo = new THREE.BoxGeometry(s.w, s.h, s.d);
+      const bevelR = Math.min(0.075, s.w * 0.08, s.h * 0.08, s.d * 0.08);
+      const geo = new RoundedBoxGeometry(s.w, s.h, s.d, 2, bevelR);
       const mesh = new THREE.Mesh(geo, blockMat);
       mesh.position.set(s.x, s.h / 2, s.z);
       mesh.castShadow = true;
@@ -1662,6 +1853,8 @@ export function createWashableArena(
     wallMaskTexture.dispose();
     wallFanMaskTexture.dispose();
     wallStainTexture.dispose();
+    dirtyFloorTexture.dispose();
+    dirtyWallTileTexture.dispose();
     floorMat.dispose();
     blockMat.dispose();
     floorMesh.geometry.dispose();

@@ -81,114 +81,87 @@ function createAsphaltApronTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createCardboardTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#d39f6f';
-  ctx.fillRect(0, 0, 256, 256);
-
-  // Subtle paper fiber lines
-  ctx.strokeStyle = 'rgba(130, 88, 52, 0.14)';
-  ctx.lineWidth = 2;
-  for (let y = 8; y < 256; y += 12) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(256, y);
-    ctx.stroke();
-  }
-
-  // Packing tape strip & clean stencil label
-  ctx.fillStyle = '#c48d59';
-  ctx.fillRect(108, 0, 40, 256);
-  ctx.fillStyle = '#f8f5ef';
-  ctx.fillRect(28, 84, 88, 62);
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(32, 88, 80, 54);
-  ctx.fillStyle = '#1e3a8a';
-  ctx.fillRect(42, 102, 54, 7);
-  ctx.fillStyle = '#475569';
-  ctx.fillRect(42, 117, 38, 5);
-  ctx.fillRect(42, 128, 46, 5);
-
-  // Up arrows
-  ctx.fillStyle = '#292524';
-  for (const ax of [196, 220]) {
-    ctx.fillRect(ax - 2, 198, 4, 24);
-    ctx.beginPath();
-    ctx.moveTo(ax, 186);
-    ctx.lineTo(ax - 7, 199);
-    ctx.lineTo(ax + 7, 199);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function createWashBayFacadeTexture(): THREE.CanvasTexture {
+function createCarWashTileTexture(repeatX: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 512;
-  c.height = 256;
+  c.height = 1024;
   const ctx = c.getContext('2d')!;
-  // Warm sunlit off-white stucco lower wall
-  ctx.fillStyle = '#dcd9d2';
-  ctx.fillRect(0, 0, 512, 256);
 
-  // Lower blue wainscot tile band matching start menu
-  ctx.fillStyle = '#3c77b0';
-  ctx.fillRect(0, 176, 512, 80);
+  const tilePx = 64; // 8 tiles wide x 16 tiles tall (2.5m x 5.0m => 0.3125m square tiles)
+  const bandTopRow = 12; // bottom 4 rows (~1.25m) faded blue base band
 
-  // Subtle tile grid lines
-  ctx.strokeStyle = 'rgba(30, 41, 59, 0.14)';
-  ctx.lineWidth = 2;
-  for (let x = 0; x <= 512; x += 32) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, 256);
-    ctx.stroke();
+  let seed = 7319;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  // Grout background
+  ctx.fillStyle = '#9ea19c';
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  for (let row = 0; row < 16; row++) {
+    const isBlueBand = row >= bandTopRow;
+    for (let col = 0; col < 8; col++) {
+      const jitter = Math.floor((rand() - 0.5) * 14);
+      if (isBlueBand) {
+        const r = 74 + jitter;
+        const g = 122 + jitter;
+        const b = 158 + jitter;
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+      } else {
+        const r = 228 + jitter;
+        const g = 224 + jitter;
+        const b = 216 + jitter;
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+      }
+
+      const x = col * tilePx + 2;
+      const y = row * tilePx + 2;
+      const s = tilePx - 4;
+      ctx.fillRect(x, y, s, s);
+
+      // Subtle ceramic bevel highlight & micro-speckle
+      ctx.fillStyle = isBlueBand ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.22)';
+      ctx.fillRect(x, y, s, 3);
+      ctx.fillRect(x, y, 3, s);
+
+      if (rand() > 0.72) {
+        ctx.fillStyle = 'rgba(70,68,62,0.07)';
+        ctx.fillRect(x + rand() * (s - 10), y + rand() * (s - 10), 8 + rand() * 14, 6 + rand() * 12);
+      }
+    }
   }
-  for (let y = 0; y <= 256; y += 32) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(512, y);
-    ctx.stroke();
-  }
 
-  // Rolling blue shutter door bay
-  ctx.fillStyle = '#1e4e9b';
-  ctx.fillRect(300, 74, 152, 182);
-  ctx.strokeStyle = 'rgba(255,255,255,0.2)';
-  ctx.lineWidth = 2;
-  for (let y = 86; y < 256; y += 14) {
-    ctx.beginPath();
-    ctx.moveTo(304, y);
-    ctx.lineTo(448, y);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = '#64748b';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(300, 74, 152, 182);
+  // Subtle horizontal divider shadow above blue base band
+  ctx.fillStyle = 'rgba(42, 62, 82, 0.22)';
+  ctx.fillRect(0, bandTopRow * tilePx - 2, c.width, 5);
 
-  // Side personnel door
-  ctx.fillStyle = '#334155';
-  ctx.fillRect(88, 108, 66, 148);
-  ctx.strokeStyle = '#94a3b8';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(88, 108, 66, 148);
+  // Subtle damp darkening near the very bottom of the wall
+  const dampGrad = ctx.createLinearGradient(0, c.height - 150, 0, c.height);
+  dampGrad.addColorStop(0, 'rgba(30,42,54,0)');
+  dampGrad.addColorStop(1, 'rgba(30,42,54,0.28)');
+  ctx.fillStyle = dampGrad;
+  ctx.fillRect(0, c.height - 150, c.width, 150);
+
+  // Soft shadow lip directly beneath the top ledge
+  const topGrad = ctx.createLinearGradient(0, 0, 0, 72);
+  topGrad.addColorStop(0, 'rgba(28,38,48,0.22)');
+  topGrad.addColorStop(1, 'rgba(28,38,48,0)');
+  ctx.fillStyle = topGrad;
+  ctx.fillRect(0, 0, c.width, 72);
 
   const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.repeat.set(Math.max(1, repeatX), 1);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
 /**
- * First-person ergonomic white-and-blue power-washer wand with brass/yellow
- * quick-connect collar, orange rubber work glove, white knit cuff, and dark sleeve.
+ * First-person rounded, chunky power-washer wand in orange, dark grey, and blue
+ * with orange rubber work glove, white knit cuff, and dark sleeve.
  */
 export function createFirstPersonWand(): FirstPersonWand {
   const group = new THREE.Group();
@@ -200,34 +173,29 @@ export function createFirstPersonWand(): FirstPersonWand {
 
   const knitTex = createKnitCuffTexture();
 
-  const whiteBodyMat = new THREE.MeshStandardMaterial({
-    color: 0xf4f6f9,
-    roughness: 0.30,
-    metalness: 0.06,
+  const darkGreyMat = new THREE.MeshStandardMaterial({
+    color: 0x333c47,
+    roughness: 0.44,
+    metalness: 0.28,
   });
-  const royalBlueMat = new THREE.MeshStandardMaterial({
-    color: 0x1d52a8,
-    roughness: 0.32,
-    metalness: 0.14,
+  const orangeBodyMat = new THREE.MeshStandardMaterial({
+    color: 0xf28222,
+    roughness: 0.36,
+    metalness: 0.08,
   });
-  const ventSlateMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    roughness: 0.56,
-    metalness: 0.18,
+  const blueAccentMat = new THREE.MeshStandardMaterial({
+    color: 0x2665b8,
+    roughness: 0.34,
+    metalness: 0.16,
   });
   const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0xe8edf2,
-    roughness: 0.14,
-    metalness: 0.94,
-  });
-  const yellowCollarMat = new THREE.MeshStandardMaterial({
-    color: 0xf5b31a,
-    roughness: 0.28,
-    metalness: 0.36,
+    color: 0xd9e1e8,
+    roughness: 0.18,
+    metalness: 0.9,
   });
   const orangeGloveMat = new THREE.MeshStandardMaterial({
-    color: 0xf58220,
-    roughness: 0.52,
+    color: 0xf5922c,
+    roughness: 0.54,
     metalness: 0.04,
   });
   const knitCuffMat = new THREE.MeshStandardMaterial({
@@ -236,132 +204,141 @@ export function createFirstPersonWand(): FirstPersonWand {
     metalness: 0.0,
   });
   const darkSleeveMat = new THREE.MeshStandardMaterial({
-    color: 0x1e242b,
+    color: 0x1f262e,
     roughness: 0.86,
     metalness: 0.04,
   });
   const nozzleMat = new THREE.MeshStandardMaterial({
     color: NOZZLES.wide40.color,
     roughness: 0.24,
-    metalness: 0.38,
+    metalness: 0.36,
     emissive: new THREE.Color(NOZZLES.wide40.color),
     emissiveIntensity: 0.24,
   });
 
-  // Slightly angle inward toward screen center crosshair
   swayPivot.rotation.set(0.06, 0.15, -0.02);
 
-  // Tapered white ergonomic gun shell (rounded capsule-like silhouette)
+  // Chunky rounded dark-grey main receiver body
   const bodyCore = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.046, 0.066, 0.34, 20),
-    whiteBodyMat,
+    new THREE.CapsuleGeometry(0.068, 0.24, 10, 18),
+    darkGreyMat,
   );
   bodyCore.rotation.x = Math.PI / 2;
-  bodyCore.position.set(0, 0.022, -0.055);
+  bodyCore.position.set(0, 0.022, -0.05);
   swayPivot.add(bodyCore);
 
-  // Rounded rear cap with subtle vent slats
-  const rearCap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.065, 18, 12),
-    whiteBodyMat,
+  // Rounded orange upper shell casing
+  const topShell = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.056, 0.22, 8, 16),
+    orangeBodyMat,
   );
-  rearCap.scale.set(1.0, 0.96, 1.15);
-  rearCap.position.set(0, 0.022, 0.11);
-  swayPivot.add(rearCap);
+  topShell.rotation.x = Math.PI / 2;
+  topShell.scale.set(1.04, 0.72, 1.0);
+  topShell.position.set(0, 0.054, -0.03);
+  swayPivot.add(topShell);
 
-  for (let i = 0; i < 3; i++) {
-    const slat = new THREE.Mesh(
-      new THREE.BoxGeometry(0.064 - i * 0.008, 0.008, 0.016),
-      ventSlateMat,
-    );
-    slat.position.set(0, 0.046 - i * 0.015, 0.168 - i * 0.003);
-    slat.rotation.x = -0.3;
-    swayPivot.add(slat);
-  }
-
-  // Royal-blue dorsal racing stripe
-  const blueStripe = new THREE.Mesh(
-    new THREE.BoxGeometry(0.026, 0.022, 0.31),
-    royalBlueMat,
+  // Chunky blue dorsal stripe & side bumper pads
+  const blueTop = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.024, 0.18, 6, 12),
+    blueAccentMat,
   );
-  blueStripe.position.set(0, 0.072, -0.055);
-  swayPivot.add(blueStripe);
+  blueTop.rotation.x = Math.PI / 2;
+  blueTop.position.set(0, 0.088, -0.04);
+  swayPivot.add(blueTop);
 
-  // Royal-blue side emblem badge on outer & inner cheeks
   for (const side of [-1, 1]) {
-    const badge = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.032, 0.032, 0.012, 16),
-      royalBlueMat,
+    const pad = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.026, 0.13, 6, 12),
+      blueAccentMat,
     );
-    badge.rotation.z = Math.PI / 2;
-    badge.position.set(side * 0.058, 0.018, 0.03);
-    swayPivot.add(badge);
+    pad.rotation.x = Math.PI / 2;
+    pad.scale.set(0.55, 1.05, 1.0);
+    pad.position.set(side * 0.062, 0.018, -0.02);
+    swayPivot.add(pad);
   }
 
-  // Front tapered nose collar
-  const noseCone = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.026, 0.048, 0.15, 18),
-    whiteBodyMat,
-  );
-  noseCone.rotation.x = Math.PI / 2;
-  noseCone.position.set(0, 0.025, -0.28);
-  swayPivot.add(noseCone);
+  // Soft dark-grey rear bumper vents
+  for (let i = 0; i < 3; i++) {
+    const rib = new THREE.Mesh(
+      new THREE.TorusGeometry(0.066, 0.008, 8, 18),
+      darkGreyMat,
+    );
+    rib.position.set(0, 0.022, 0.03 + i * 0.035);
+    swayPivot.add(rib);
+  }
 
-  const noseRing = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.031, 0.035, 0.038, 18),
-    royalBlueMat,
+  // Rounded orange front nose shroud
+  const noseShroud = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.038, 0.062, 0.14, 18),
+    orangeBodyMat,
   );
-  noseRing.rotation.x = Math.PI / 2;
-  noseRing.position.set(0, 0.025, -0.35);
-  swayPivot.add(noseRing);
+  noseShroud.rotation.x = Math.PI / 2;
+  noseShroud.position.set(0, 0.025, -0.25);
+  swayPivot.add(noseShroud);
 
-  // Pistol grip & trigger
+  // Chunky blue quick-lock collar
+  const blueRing = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.042, 0.046, 0.056, 16),
+    blueAccentMat,
+  );
+  blueRing.rotation.x = Math.PI / 2;
+  blueRing.position.set(0, 0.025, -0.335);
+  swayPivot.add(blueRing);
+
+  // Rounded pistol grip & chunky trigger guard
   const grip = new THREE.Mesh(
-    new THREE.BoxGeometry(0.062, 0.165, 0.088),
-    royalBlueMat,
+    new THREE.CapsuleGeometry(0.04, 0.11, 6, 12),
+    darkGreyMat,
   );
-  grip.position.set(0, -0.075, 0.015);
+  grip.position.set(0, -0.08, 0.015);
   grip.rotation.x = 0.28;
   swayPivot.add(grip);
 
   const trigger = new THREE.Mesh(
-    new THREE.BoxGeometry(0.022, 0.065, 0.028),
-    yellowCollarMat,
+    new THREE.CapsuleGeometry(0.014, 0.042, 6, 8),
+    orangeBodyMat,
   );
-  trigger.position.set(0, -0.038, -0.048);
-  trigger.rotation.x = 0.22;
+  trigger.position.set(0, -0.038, -0.052);
+  trigger.rotation.x = 0.24;
   swayPivot.add(trigger);
 
-  // Brushed chrome lance barrel
+  // Chunky dark-grey lance barrel with metallic collar
   const lance = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.015, 0.020, 0.48, 16),
-    chromeMat,
+    new THREE.CylinderGeometry(0.02, 0.025, 0.44, 16),
+    darkGreyMat,
   );
   lance.rotation.x = Math.PI / 2;
-  lance.position.set(0, 0.026, -0.59);
+  lance.position.set(0, 0.026, -0.57);
   swayPivot.add(lance);
 
-  // Yellow flared quick-connect collar (iconic PowerWash silhouette)
-  const yellowCollar = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.038, 0.026, 0.056, 10),
-    yellowCollarMat,
+  const metalTipPipe = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.017, 0.019, 0.12, 14),
+    chromeMat,
   );
-  yellowCollar.rotation.x = Math.PI / 2;
-  yellowCollar.position.set(0, 0.026, -0.82);
-  swayPivot.add(yellowCollar);
+  metalTipPipe.rotation.x = Math.PI / 2;
+  metalTipPipe.position.set(0, 0.026, -0.8);
+  swayPivot.add(metalTipPipe);
 
-  // Color-coded spray nozzle tip
+  // Rounded orange nozzle bumper guard
+  const nozzleGuard = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.04, 0.032, 0.058, 14),
+    orangeBodyMat,
+  );
+  nozzleGuard.rotation.x = Math.PI / 2;
+  nozzleGuard.position.set(0, 0.026, -0.84);
+  swayPivot.add(nozzleGuard);
+
+  // Color-coded spray nozzle tip (updates with active nozzle 1/2/3)
   const nozzleTip = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.036, 0.024, 0.062, 12),
+    new THREE.CylinderGeometry(0.038, 0.026, 0.058, 14),
     nozzleMat,
   );
   nozzleTip.rotation.x = Math.PI / 2;
-  nozzleTip.position.set(0, 0.026, -0.875);
+  nozzleTip.position.set(0, 0.026, -0.89);
   swayPivot.add(nozzleTip);
 
-  // Spray emitter muzzle point
   const muzzlePoint = new THREE.Object3D();
-  muzzlePoint.position.set(0, 0.026, -0.92);
+  muzzlePoint.position.set(0, 0.026, -0.935);
   swayPivot.add(muzzlePoint);
 
   // --- Orange rubber work glove + white knit cuff + dark sleeve ---
@@ -369,31 +346,28 @@ export function createFirstPersonWand(): FirstPersonWand {
     new THREE.SphereGeometry(0.068, 14, 12),
     orangeGloveMat,
   );
-  palm.scale.set(0.88, 0.85, 1.15);
-  palm.position.set(-0.02, -0.055, 0.015);
+  palm.scale.set(0.9, 0.86, 1.15);
+  palm.position.set(-0.02, -0.056, 0.015);
   swayPivot.add(palm);
 
-  // Thumb curving up alongside left cheek of white gun body
   const thumb = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.022, 0.068, 6, 10),
+    new THREE.CapsuleGeometry(0.024, 0.068, 6, 10),
     orangeGloveMat,
   );
   thumb.position.set(-0.058, 0.004, -0.015);
   thumb.rotation.set(0.75, 0.1, -0.35);
   swayPivot.add(thumb);
 
-  // Curled gloved fingers wrapping forward under barrel
   for (let i = 0; i < 3; i++) {
     const finger = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.018, 0.05, 6, 8),
+      new THREE.CapsuleGeometry(0.019, 0.05, 6, 8),
       orangeGloveMat,
     );
-    finger.position.set(0.032, -0.04 - i * 0.024, -0.035 + i * 0.012);
+    finger.position.set(0.034, -0.04 - i * 0.024, -0.035 + i * 0.012);
     finger.rotation.z = Math.PI / 2 - 0.18;
     swayPivot.add(finger);
   }
 
-  // White knit cotton cuff extending diagonally down-left toward bottom edge
   const knitCuff = new THREE.Mesh(
     new THREE.CylinderGeometry(0.058, 0.068, 0.21, 16),
     knitCuffMat,
@@ -402,16 +376,14 @@ export function createFirstPersonWand(): FirstPersonWand {
   knitCuff.position.set(-0.065, -0.145, 0.145);
   swayPivot.add(knitCuff);
 
-  // Royal-blue ribbed elastic cuff band
   const cuffBand = new THREE.Mesh(
     new THREE.CylinderGeometry(0.071, 0.071, 0.032, 16),
-    royalBlueMat,
+    blueAccentMat,
   );
   cuffBand.rotation.set(Math.PI / 2 - 0.42, 0.08, -0.38);
   cuffBand.position.set(-0.105, -0.195, 0.215);
   swayPivot.add(cuffBand);
 
-  // Dark jacket forearm exiting bottom edge
   const sleeve = new THREE.Mesh(
     new THREE.CylinderGeometry(0.068, 0.078, 0.26, 14),
     darkSleeveMat,
@@ -440,52 +412,204 @@ export function createFirstPersonWand(): FirstPersonWand {
   return { group, swayPivot, muzzlePoint, nozzleMat, setNozzle, dispose };
 }
 
+export type WallVisibilityMode = 'full' | 'overhead' | 'cutaway';
+
 export interface EnvironmentRig {
   group: THREE.Group;
+  updateWallVisibility: (
+    mode: WallVisibilityMode,
+    cameraPos?: THREE.Vector3,
+    dt?: number,
+  ) => void;
   dispose: () => void;
 }
 
-function addFoldingStepStool(
-  parent: THREE.Group,
-  x: number,
-  z: number,
-  rotY: number,
-  blueMat: THREE.Material,
-  darkMat: THREE.Material,
-): void {
-  const stool = new THREE.Group();
-  stool.position.set(x, 0, z);
-  stool.rotation.y = rotY;
+const WALL_HEIGHT = 5.0;
+const WALL_BASE_DROP = 0.18;
+const WALL_THICKNESS = 0.55;
+const WALL_GAP = 0.06;
 
-  const top = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.08, 0.42), blueMat);
-  top.position.y = 0.62;
-  top.castShadow = true;
-  top.receiveShadow = true;
-  stool.add(top);
+interface WallControl {
+  group: THREE.Group;
+  propsGroup: THREE.Group;
+  currentScale: number;
+}
 
-  const legGeo = new THREE.BoxGeometry(0.07, 0.72, 0.07);
-  const footGeo = new THREE.BoxGeometry(0.11, 0.06, 0.11);
-  for (const sx of [-0.52, 0.52]) {
-    for (const sz of [-0.17, 0.17]) {
-      const leg = new THREE.Mesh(legGeo, blueMat);
-      leg.position.set(sx, 0.32, sz);
-      leg.rotation.z = sx > 0 ? -0.18 : 0.18;
-      leg.castShadow = true;
-      stool.add(leg);
+function createWallLamp(
+  darkMetalMat: THREE.Material,
+  bulbMat: THREE.Material,
+): THREE.Group {
+  const g = new THREE.Group();
 
-      const foot = new THREE.Mesh(footGeo, darkMat);
-      foot.position.set(sx * 1.12, 0.03, sz);
-      stool.add(foot);
-    }
+  const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.04, 12), darkMetalMat);
+  plate.rotation.x = Math.PI / 2;
+  plate.position.set(0, 0.08, 0.02);
+  g.add(plate);
+
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.24, 8), darkMetalMat);
+  arm.rotation.x = Math.PI / 2 + 0.35;
+  arm.position.set(0, 0.04, 0.12);
+  g.add(arm);
+
+  const shade = new THREE.Mesh(
+    new THREE.ConeGeometry(0.2, 0.13, 14, 1, true),
+    darkMetalMat,
+  );
+  shade.position.set(0, -0.05, 0.22);
+  g.add(shade);
+
+  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), bulbMat);
+  bulb.position.set(0, -0.1, 0.22);
+  g.add(bulb);
+
+  return g;
+}
+
+function createVerticalPipe(
+  pipeMat: THREE.Material,
+  bracketMat: THREE.Material,
+): THREE.Group {
+  const g = new THREE.Group();
+  const h = WALL_HEIGHT - 0.25;
+  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, h, 10), pipeMat);
+  pipe.position.set(0, h / 2, 0.08);
+  g.add(pipe);
+
+  const bracketGeo = new THREE.BoxGeometry(0.16, 0.06, 0.13);
+  for (const by of [0.85, 2.35, 3.85]) {
+    const br = new THREE.Mesh(bracketGeo, bracketMat);
+    br.position.set(0, by, 0.055);
+    g.add(br);
   }
-  parent.add(stool);
+  return g;
+}
+
+function createHoseReel(
+  darkMetalMat: THREE.Material,
+  hoseMat: THREE.Material,
+): THREE.Group {
+  const g = new THREE.Group();
+
+  const backplate = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.76, 0.05), darkMetalMat);
+  backplate.position.set(0, 0, 0.025);
+  g.add(backplate);
+
+  const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.22, 18), darkMetalMat);
+  drum.rotation.x = Math.PI / 2;
+  drum.position.set(0, 0, 0.15);
+  g.add(drum);
+
+  for (let i = 0; i < 3; i++) {
+    const coil = new THREE.Mesh(
+      new THREE.TorusGeometry(0.24 + i * 0.055, 0.038, 8, 22),
+      hoseMat,
+    );
+    coil.position.set(0, 0, 0.16 + (i % 2) * 0.035);
+    g.add(coil);
+  }
+
+  return g;
+}
+
+function createSpigotWithHose(
+  brassMat: THREE.Material,
+  redMat: THREE.Material,
+  hoseMat: THREE.Material,
+): THREE.Group {
+  const g = new THREE.Group();
+
+  const stub = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.16, 10), brassMat);
+  stub.rotation.x = Math.PI / 2;
+  stub.position.set(0, 0, 0.08);
+  g.add(stub);
+
+  const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.025, 10), redMat);
+  valve.position.set(0, 0.08, 0.12);
+  g.add(valve);
+
+  const drop = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 1.12, 8), hoseMat);
+  drop.position.set(0, -0.56, 0.14);
+  drop.rotation.z = 0.08;
+  g.add(drop);
+
+  return g;
+}
+
+function createSwitchBox(
+  boxMat: THREE.Material,
+  redMat: THREE.Material,
+): THREE.Group {
+  const g = new THREE.Group();
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.34, 0.1), boxMat);
+  housing.position.set(0, 0, 0.05);
+  g.add(housing);
+  const toggle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 0.05), redMat);
+  toggle.position.set(0, 0.02, 0.115);
+  g.add(toggle);
+  return g;
+}
+
+function createMetalBucket(metalMat: THREE.Material, waterMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.23, 0.18, 0.38, 16, 1, false),
+    metalMat,
+  );
+  body.position.set(0, 0.19, 0.2);
+  body.castShadow = true;
+  body.receiveShadow = true;
+  g.add(body);
+
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.016, 8, 18), metalMat);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.set(0, 0.38, 0.2);
+  g.add(rim);
+
+  const water = new THREE.Mesh(new THREE.CircleGeometry(0.21, 14), waterMat);
+  water.rotation.x = -Math.PI / 2;
+  water.position.set(0, 0.34, 0.2);
+  g.add(water);
+
+  const handle = new THREE.Mesh(
+    new THREE.TorusGeometry(0.24, 0.01, 6, 16, Math.PI),
+    metalMat,
+  );
+  handle.position.set(0, 0.38, 0.2);
+  handle.rotation.x = -0.7;
+  g.add(handle);
+
+  return g;
+}
+
+function createSqueegee(
+  woodMat: THREE.Material,
+  bladeMat: THREE.Material,
+  darkMetalMat: THREE.Material,
+): THREE.Group {
+  const g = new THREE.Group();
+  // Leaning gently against the inner wall surface
+  g.rotation.x = -0.14;
+
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.08, 0.1), bladeMat);
+  head.position.set(0, 0.05, 0.18);
+  g.add(head);
+
+  const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.09, 0.08), darkMetalMat);
+  bracket.position.set(0, 0.11, 0.18);
+  g.add(bracket);
+
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 1.85, 8), woodMat);
+  pole.position.set(0, 1.02, 0.18);
+  g.add(pole);
+
+  return g;
 }
 
 /**
- * Sunlit PowerWash courtyard surrounding the washable artwork arena.
- * All architectural props, crate clusters, wash-bay facade, trees, and mountain
- * ridges live strictly outside the playable arena perimeter so spawns and
- * bird's-eye reveal framing stay completely unobstructed.
+ * Enclosed car-wash bay walls just outside the washable arena edges.
+ * Decorative only (non-washable, non-colliding, never shrinks the play area),
+ * with dynamic cutaway/overhead lowering so title, 3D orbit, and overhead
+ * reveal views always keep the entire artwork unobstructed.
  */
 export function createEnvironmentSurroundings(
   arenaW: number,
@@ -496,12 +620,15 @@ export function createEnvironmentSurroundings(
   const halfD = arenaD / 2;
 
   const apronTex = createAsphaltApronTexture();
-  const cardboardTex = createCardboardTexture();
-  const bayTex = createWashBayFacadeTexture();
+  const wallSpanNS = arenaW + WALL_GAP * 2 + WALL_THICKNESS * 2;
+  const wallSpanEW = arenaD + WALL_GAP * 2;
+  const tileTexNS = createCarWashTileTexture(wallSpanNS / 2.5);
+  const tileTexEW = createCarWashTileTexture(wallSpanEW / 2.5);
 
-  // Wide sunlit asphalt/concrete courtyard apron
+  // Clean concrete base slab strictly underneath the enclosed wash bay
+  const slabPad = WALL_GAP + WALL_THICKNESS + 0.3;
   const apron = new THREE.Mesh(
-    new THREE.PlaneGeometry(260, 260),
+    new THREE.PlaneGeometry(arenaW + slabPad * 2, arenaD + slabPad * 2),
     new THREE.MeshStandardMaterial({
       map: apronTex,
       roughness: 0.90,
@@ -513,305 +640,320 @@ export function createEnvironmentSurroundings(
   apron.receiveShadow = true;
   group.add(apron);
 
-  // Subtle white painted lane lines around the washable pad
-  const paintMat = new THREE.MeshStandardMaterial({
-    color: 0xf1f5f9,
-    roughness: 0.85,
-    metalness: 0.0,
-  });
-  const laneOff = 2.6;
-  const dashGeoX = new THREE.PlaneGeometry(2.2, 0.16);
-  for (let x = -halfW - 1; x <= halfW + 1; x += 4.2) {
-    for (const sz of [-(halfD + laneOff), halfD + laneOff]) {
-      const dash = new THREE.Mesh(dashGeoX, paintMat);
-      dash.rotation.x = -Math.PI / 2;
-      dash.position.set(x, -0.165, sz);
-      dash.receiveShadow = true;
-      group.add(dash);
-    }
-  }
-  const dashGeoZ = new THREE.PlaneGeometry(0.16, 2.2);
-  for (let z = -halfD - 1; z <= halfD + 1; z += 4.2) {
-    for (const sx of [-(halfW + laneOff), halfW + laneOff]) {
-      const dash = new THREE.Mesh(dashGeoZ, paintMat);
-      dash.rotation.x = -Math.PI / 2;
-      dash.position.set(sx, -0.165, z);
-      dash.receiveShadow = true;
-      group.add(dash);
-    }
-  }
-
-  // Concrete & royal-blue trimmed curb framing the artwork footprint
+  // Flush concrete perimeter curb framing the arena edges even when walls lower
   const curbMat = new THREE.MeshStandardMaterial({
     color: 0xd9dce0,
     roughness: 0.80,
     metalness: 0.04,
   });
-  const royalBlueMat = new THREE.MeshStandardMaterial({
-    color: 0x1d52a8,
-    roughness: 0.38,
-    metalness: 0.18,
-  });
-  const darkMetalMat = new THREE.MeshStandardMaterial({
-    color: 0x262f3a,
-    roughness: 0.55,
-    metalness: 0.35,
-  });
-
-  const rimPad = 1.05;
-  const plinthH = 0.24;
-  const north = new THREE.Mesh(
+  const rimPad = WALL_GAP + WALL_THICKNESS;
+  const plinthH = 0.22;
+  const northCurb = new THREE.Mesh(
     new THREE.BoxGeometry(arenaW + rimPad * 2, plinthH, rimPad),
     curbMat,
   );
-  north.position.set(0, -0.06, -(halfD + rimPad / 2));
-  north.receiveShadow = true;
-  north.castShadow = true;
-  const south = north.clone();
-  south.position.z = halfD + rimPad / 2;
-  const west = new THREE.Mesh(
+  northCurb.position.set(0, -0.07, -(halfD + rimPad / 2));
+  northCurb.receiveShadow = true;
+  const southCurb = northCurb.clone();
+  southCurb.position.z = halfD + rimPad / 2;
+  const westCurb = new THREE.Mesh(
     new THREE.BoxGeometry(rimPad, plinthH, arenaD),
     curbMat,
   );
-  west.position.set(-(halfW + rimPad / 2), -0.06, 0);
-  west.receiveShadow = true;
-  west.castShadow = true;
-  const east = west.clone();
-  east.position.x = halfW + rimPad / 2;
-  group.add(north, south, west, east);
+  westCurb.position.set(-(halfW + rimPad / 2), -0.07, 0);
+  westCurb.receiveShadow = true;
+  const eastCurb = westCurb.clone();
+  eastCurb.position.x = halfW + rimPad / 2;
+  group.add(northCurb, southCurb, westCurb, eastCurb);
 
-  // Corner bollards with royal-blue anodized caps
-  const bollardGeo = new THREE.BoxGeometry(0.62, 0.54, 0.62);
-  const capGeo = new THREE.BoxGeometry(0.72, 0.11, 0.72);
-  const corners: Array<[number, number]> = [
-    [-halfW - 0.52, -halfD - 0.52],
-    [halfW + 0.52, -halfD - 0.52],
-    [-halfW - 0.52, halfD + 0.52],
-    [halfW + 0.52, halfD + 0.52],
-  ];
-  for (const [cx, cz] of corners) {
-    const b = new THREE.Mesh(bollardGeo, curbMat);
-    b.position.set(cx, 0.25, cz);
-    b.castShadow = true;
-    b.receiveShadow = true;
-    const c = new THREE.Mesh(capGeo, royalBlueMat);
-    c.position.set(cx, 0.56, cz);
-    c.castShadow = true;
-    group.add(b, c);
-  }
-
-  // Stylized Wash-Bay building tucked along outer north-west edge (outside arena)
-  const bayMat = new THREE.MeshStandardMaterial({
-    map: bayTex,
-    roughness: 0.78,
-    metalness: 0.04,
-  });
-  const wallSideMat = new THREE.MeshStandardMaterial({
+  // Shared wall & trim materials
+  const outerWallMat = new THREE.MeshStandardMaterial({
     color: 0xdad7cf,
-    roughness: 0.82,
-    metalness: 0.02,
-  });
-  const bayBuilding = new THREE.Mesh(
-    new THREE.BoxGeometry(16, 6.2, 5.2),
-    [wallSideMat, wallSideMat, wallSideMat, wallSideMat, bayMat, wallSideMat],
-  );
-  bayBuilding.position.set(-halfW + 5.5, 2.92, -(halfD + 11.2));
-  bayBuilding.castShadow = true;
-  bayBuilding.receiveShadow = true;
-  group.add(bayBuilding);
-
-  // Iconic blue fascia awning strip on top of the wash-bay building
-  const fascia = new THREE.Mesh(
-    new THREE.BoxGeometry(16.6, 1.15, 5.8),
-    royalBlueMat,
-  );
-  fascia.position.set(-halfW + 5.5, 6.25, -(halfD + 11.0));
-  fascia.castShadow = true;
-  group.add(fascia);
-
-  const roofTrim = new THREE.Mesh(
-    new THREE.BoxGeometry(16.8, 0.24, 6.0),
-    curbMat,
-  );
-  roofTrim.position.set(-halfW + 5.5, 6.92, -(halfD + 11.0));
-  group.add(roofTrim);
-
-  // Cardboard moving boxes & wooden crates on outer west apron
-  const boxMat = new THREE.MeshStandardMaterial({
-    map: cardboardTex,
-    roughness: 0.88,
-    metalness: 0.0,
-  });
-  const woodCrateMat = new THREE.MeshStandardMaterial({
-    color: 0xb98250,
     roughness: 0.85,
     metalness: 0.02,
   });
-  const crateBaseX = -(halfW + 5.6);
-  const crateSpecs: Array<[number, number, number, number, number, number, boolean]> = [
-    [crateBaseX, 0.65, -2.2, 2.2, 1.65, 2.2, true],
-    [crateBaseX + 0.15, 2.22, -2.15, 1.75, 1.5, 1.75, false],
-    [crateBaseX - 0.1, 0.55, 0.4, 2.1, 1.45, 2.1, true],
-    [crateBaseX + 0.1, 1.92, 0.35, 1.5, 1.3, 1.5, false],
-    [crateBaseX - 0.2, 0.52, -4.6, 1.85, 1.4, 1.85, false],
-  ];
-  for (const [bx, by, bz, bw, bh, bd, isWood] of crateSpecs) {
-    const m = new THREE.Mesh(
-      new THREE.BoxGeometry(bw, bh, bd),
-      isWood ? woodCrateMat : boxMat,
-    );
-    m.position.set(bx, by - 0.18, bz);
-    m.rotation.y = (bx + bz) * 0.04;
-    m.castShadow = true;
-    m.receiveShadow = true;
-    group.add(m);
-  }
-
-  // Anodized blue folding step-stools outside perimeter
-  addFoldingStepStool(group, -(halfW + 3.6), 2.5, 0.42, royalBlueMat, darkMetalMat);
-  addFoldingStepStool(group, halfW + 4.4, -3.5, -0.58, royalBlueMat, darkMetalMat);
-
-  // Outer grass planter ring & sunlit trees (green + golden autumn accents)
-  const grassMat = new THREE.MeshStandardMaterial({
-    color: 0x5c8b47,
-    roughness: 0.94,
+  const tileMatNS = new THREE.MeshStandardMaterial({
+    map: tileTexNS,
+    roughness: 0.62,
+    metalness: 0.04,
+  });
+  const tileMatEW = new THREE.MeshStandardMaterial({
+    map: tileTexEW,
+    roughness: 0.62,
+    metalness: 0.04,
+  });
+  const fasciaBlueMat = new THREE.MeshStandardMaterial({
+    color: 0x4f7fa8,
+    roughness: 0.56,
+    metalness: 0.08,
+  });
+  const ledgeCapMat = new THREE.MeshStandardMaterial({
+    color: 0xd6dae0,
+    roughness: 0.72,
+    metalness: 0.04,
+  });
+  const pipeMat = new THREE.MeshStandardMaterial({
+    color: 0x9aa4af,
+    roughness: 0.36,
+    metalness: 0.72,
+  });
+  const darkMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x2f3944,
+    roughness: 0.52,
+    metalness: 0.48,
+  });
+  const hoseMat = new THREE.MeshStandardMaterial({
+    color: 0x2b6a48,
+    roughness: 0.64,
+    metalness: 0.06,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xc29b4a,
+    roughness: 0.34,
+    metalness: 0.78,
+  });
+  const redAccentMat = new THREE.MeshStandardMaterial({
+    color: 0xb93b32,
+    roughness: 0.45,
+    metalness: 0.14,
+  });
+  const bulbMat = new THREE.MeshStandardMaterial({
+    color: 0xfff8dc,
+    emissive: 0xffe4a0,
+    emissiveIntensity: 0.65,
+    roughness: 0.25,
     metalness: 0.0,
   });
-  const trunkMat = new THREE.MeshStandardMaterial({
-    color: 0x6b4f35,
-    roughness: 0.92,
+  const woodMat = new THREE.MeshStandardMaterial({
+    color: 0xb78c5d,
+    roughness: 0.85,
     metalness: 0.0,
   });
-
-  const planterGeo = new THREE.BoxGeometry(8.5, 0.32, 3.6);
-  const planterCoords: Array<[number, number, number]> = [
-    [halfW + 9.2, 2.5, Math.PI / 2],
-    [halfW + 9.2, -9.0, Math.PI / 2],
-    [-halfW + 6.0, halfD + 8.8, 0],
-    [halfW - 6.0, halfD + 8.8, 0],
-    [halfW - 4.0, -(halfD + 9.6), 0],
-  ];
-  for (const [px, pz, ry] of planterCoords) {
-    const p = new THREE.Mesh(planterGeo, grassMat);
-    p.position.set(px, -0.02, pz);
-    p.rotation.y = ry;
-    p.receiveShadow = true;
-    group.add(p);
-  }
-
-  // Trees (varied lush greens & warm autumn golds matching reference background)
-  const treeSpots: Array<[number, number, number, number]> = [
-    [halfW + 10.5, -(halfD + 7.5), 1.35, 0xdca13b],
-    [halfW + 13.5, -(halfD + 1.5), 1.15, 0xc9922c],
-    [halfW + 12.2, 5.5, 1.4, 0x4f8a42],
-    [halfW + 10.8, 12.0, 1.05, 0x629e4a],
-    [-(halfW + 11.2), -(halfD + 6.0), 1.25, 0x4f8a42],
-    [-(halfW + 12.0), 4.8, 1.18, 0xd4a03a],
-    [-(halfW + 10.5), 12.5, 1.28, 0x5c9648],
-    [-6.5, halfD + 10.5, 1.3, 0x538e45],
-    [7.2, halfD + 10.8, 1.22, 0xd9a13b],
-    [0.5, -(halfD + 15.5), 1.45, 0x4d8740],
-  ];
-  const trunkGeo = new THREE.CylinderGeometry(0.24, 0.34, 3.1, 8);
-  const crownGeo = new THREE.DodecahedronGeometry(2.1, 1);
-  for (const [tx, tz, sc, hex] of treeSpots) {
-    const tGroup = new THREE.Group();
-    tGroup.position.set(tx, -0.18, tz);
-    tGroup.scale.setScalar(sc);
-    const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-    trunk.position.y = 1.55;
-    trunk.castShadow = true;
-    tGroup.add(trunk);
-    const mat = new THREE.MeshStandardMaterial({
-      color: hex,
-      roughness: 0.86,
-      metalness: 0.0,
-    });
-    const crown = new THREE.Mesh(crownGeo, mat);
-    crown.position.y = 3.85;
-    crown.scale.set(1.05, 0.92, 1.0);
-    crown.castShadow = true;
-    crown.receiveShadow = true;
-    tGroup.add(crown);
-    group.add(tGroup);
-  }
-
-  // Trim hedge shrubs around outer planters (instanced for fast rendering)
-  const shrubGeo = new THREE.DodecahedronGeometry(0.68, 1);
-  const shrubMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.88,
-    metalness: 0.0,
+  const squeegeeBlueMat = new THREE.MeshStandardMaterial({
+    color: 0x3b6fa3,
+    roughness: 0.56,
+    metalness: 0.08,
   });
-  const shrubSpots: Array<[number, number, number]> = [];
-  for (let x = -halfW - 2; x <= halfW + 2; x += 4.6) {
-    shrubSpots.push([x, -(halfD + 5.6), 0.78 + Math.abs(Math.sin(x * 1.4)) * 0.28]);
-    shrubSpots.push([x, halfD + 5.6, 0.76 + Math.abs(Math.cos(x * 1.1)) * 0.25]);
-  }
-  for (let z = -halfD + 1.5; z <= halfD - 1.5; z += 4.8) {
-    shrubSpots.push([-(halfW + 9.2), z, 0.75 + Math.abs(Math.sin(z * 1.7)) * 0.28]);
-    shrubSpots.push([halfW + 6.4, z, 0.78 + Math.abs(Math.cos(z * 1.5)) * 0.26]);
-  }
-  const shrubs = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubSpots.length);
-  shrubs.castShadow = true;
-  shrubs.receiveShadow = true;
-  const dummy = new THREE.Object3D();
-  const shrubPalette = [0x3d7a42, 0x4b8c4c, 0x366d3b, 0x569650];
-  const tmpColor = new THREE.Color();
-  shrubSpots.forEach(([sx, sz, s], i) => {
-    dummy.position.set(sx, s * 0.36 - 0.14, sz);
-    dummy.rotation.set(i * 0.3, i * 1.1, 0);
-    dummy.scale.set(s * 1.15, s * 0.78, s * 1.0);
-    dummy.updateMatrix();
-    shrubs.setMatrixAt(i, dummy.matrix);
-    tmpColor.setHex(shrubPalette[i % shrubPalette.length]);
-    shrubs.setColorAt(i, tmpColor);
+  const puddleMat = new THREE.MeshStandardMaterial({
+    color: 0x4b6a86,
+    roughness: 0.04,
+    metalness: 0.18,
+    transparent: true,
+    opacity: 0.52,
+    envMapIntensity: 1.5,
   });
-  shrubs.instanceMatrix.needsUpdate = true;
-  if (shrubs.instanceColor) shrubs.instanceColor.needsUpdate = true;
-  shrubs.computeBoundingSphere();
-  group.add(shrubs);
 
-  // Distant mountain ridge ring giving crisp outdoor horizon scale
-  const mountainMat = new THREE.MeshStandardMaterial({
-    color: 0x7a96b2,
-    roughness: 0.96,
-    metalness: 0.0,
-    flatShading: true,
-  });
-  const snowMat = new THREE.MeshStandardMaterial({
-    color: 0xeaf3fa,
-    roughness: 0.92,
-    metalness: 0.0,
-    flatShading: true,
-  });
-  const peakCount = 16;
-  const ringR = Math.max(halfW, halfD) + 74;
-  for (let i = 0; i < peakCount; i++) {
-    const angle = (i / peakCount) * Math.PI * 2 + 0.18;
-    const h = 18 + (Math.sin(i * 2.7) * 0.5 + 0.5) * 24;
-    const r = 18 + (Math.cos(i * 1.9) * 0.5 + 0.5) * 14;
-    const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, 5), mountainMat);
-    m.position.set(Math.cos(angle) * ringR, h * 0.5 - 1.5, Math.sin(angle) * ringR);
-    m.rotation.y = i * 0.7;
-    group.add(m);
+  const totalWallH = WALL_HEIGHT + WALL_BASE_DROP;
+  const wallCenterY = WALL_HEIGHT / 2 - WALL_BASE_DROP / 2;
 
-    if (h > 26) {
-      const cap = new THREE.Mesh(new THREE.ConeGeometry(r * 0.36, h * 0.36, 5), snowMat);
-      cap.position.set(
-        m.position.x,
-        h * 0.82 - 1.5,
-        m.position.z,
-      );
-      cap.rotation.y = m.rotation.y;
-      group.add(cap);
+  const makeWall = (
+    name: 'north' | 'south' | 'west' | 'east',
+  ): WallControl => {
+    const wGroup = new THREE.Group();
+    const propsGroup = new THREE.Group();
+
+    const isNS = name === 'north' || name === 'south';
+    const span = isNS ? wallSpanNS : wallSpanEW;
+
+    const geo = isNS
+      ? new THREE.BoxGeometry(span, totalWallH, WALL_THICKNESS)
+      : new THREE.BoxGeometry(WALL_THICKNESS, totalWallH, span);
+
+    // BoxGeometry material order: [+x, -x, +y, -y, +z, -z]
+    let mats: THREE.Material[];
+    if (name === 'north') {
+      mats = [outerWallMat, outerWallMat, ledgeCapMat, outerWallMat, tileMatNS, outerWallMat];
+    } else if (name === 'south') {
+      mats = [outerWallMat, outerWallMat, ledgeCapMat, outerWallMat, outerWallMat, tileMatNS];
+    } else if (name === 'west') {
+      mats = [tileMatEW, outerWallMat, ledgeCapMat, outerWallMat, outerWallMat, outerWallMat];
+    } else {
+      mats = [outerWallMat, tileMatEW, ledgeCapMat, outerWallMat, outerWallMat, outerWallMat];
     }
+
+    const wallMesh = new THREE.Mesh(geo, mats);
+    wallMesh.position.y = wallCenterY;
+    wallMesh.castShadow = true;
+    wallMesh.receiveShadow = true;
+    wGroup.add(wallMesh);
+
+    // Top faded-blue fascia trim & concrete coping ledge (flush mitered corners)
+    const fasciaGeo = isNS
+      ? new THREE.BoxGeometry(span + 0.16, 0.28, WALL_THICKNESS + 0.16)
+      : new THREE.BoxGeometry(WALL_THICKNESS + 0.16, 0.28, Math.max(0.5, span - 0.16));
+    const fascia = new THREE.Mesh(fasciaGeo, fasciaBlueMat);
+    fascia.position.y = WALL_HEIGHT - 0.08;
+    fascia.castShadow = true;
+    fascia.receiveShadow = true;
+    wGroup.add(fascia);
+
+    const capGeo = isNS
+      ? new THREE.BoxGeometry(span + 0.24, 0.15, WALL_THICKNESS + 0.24)
+      : new THREE.BoxGeometry(WALL_THICKNESS + 0.24, 0.15, Math.max(0.5, span - 0.24));
+    const cap = new THREE.Mesh(capGeo, ledgeCapMat);
+    cap.position.y = WALL_HEIGHT + 0.135;
+    cap.castShadow = true;
+    cap.receiveShadow = true;
+    wGroup.add(cap);
+
+    // Position the wall just outside the arena edge and orient props inward
+    if (name === 'north') {
+      wGroup.position.set(0, 0, -(halfD + WALL_GAP + WALL_THICKNESS / 2));
+      propsGroup.position.set(0, 0, WALL_THICKNESS / 2);
+      propsGroup.rotation.y = 0;
+    } else if (name === 'south') {
+      wGroup.position.set(0, 0, halfD + WALL_GAP + WALL_THICKNESS / 2);
+      propsGroup.position.set(0, 0, -WALL_THICKNESS / 2);
+      propsGroup.rotation.y = Math.PI;
+    } else if (name === 'west') {
+      wGroup.position.set(-(halfW + WALL_GAP + WALL_THICKNESS / 2), 0, 0);
+      propsGroup.position.set(WALL_THICKNESS / 2, 0, 0);
+      propsGroup.rotation.y = Math.PI / 2;
+    } else {
+      wGroup.position.set(halfW + WALL_GAP + WALL_THICKNESS / 2, 0, 0);
+      propsGroup.position.set(-WALL_THICKNESS / 2, 0, 0);
+      propsGroup.rotation.y = -Math.PI / 2;
+    }
+
+    // Evenly spaced industrial wall lamps along upper inner face
+    const usableSpan = isNS ? arenaW : arenaD;
+    const lampCount = Math.max(2, Math.round(usableSpan / 9.5));
+    for (let i = 0; i < lampCount; i++) {
+      const t = lampCount === 1 ? 0 : (i / (lampCount - 1)) * 2 - 1;
+      const lamp = createWallLamp(darkMetalMat, bulbMat);
+      lamp.position.set(t * (usableSpan * 0.34), 3.92, 0);
+      propsGroup.add(lamp);
+    }
+
+    // Tasteful wall-specific car-wash props
+    if (name === 'north') {
+      const reel = createHoseReel(darkMetalMat, hoseMat);
+      reel.position.set(-usableSpan * 0.22, 1.85, 0);
+      propsGroup.add(reel);
+
+      const bucket = createMetalBucket(pipeMat, puddleMat);
+      bucket.position.set(-usableSpan * 0.12, 0, 0);
+      propsGroup.add(bucket);
+
+      const squeegee = createSqueegee(woodMat, squeegeeBlueMat, darkMetalMat);
+      squeegee.position.set(-usableSpan * 0.04, 0, 0);
+      propsGroup.add(squeegee);
+
+      const pipe = createVerticalPipe(pipeMat, darkMetalMat);
+      pipe.position.set(usableSpan * 0.36, 0, 0);
+      propsGroup.add(pipe);
+    } else if (name === 'west') {
+      const pipe = createVerticalPipe(pipeMat, darkMetalMat);
+      pipe.position.set(-usableSpan * 0.34, 0, 0);
+      propsGroup.add(pipe);
+
+      const spigot = createSpigotWithHose(brassMat, redAccentMat, hoseMat);
+      spigot.position.set(-usableSpan * 0.26, 1.2, 0);
+      propsGroup.add(spigot);
+    } else if (name === 'east') {
+      const sw = createSwitchBox(darkMetalMat, redAccentMat);
+      sw.position.set(usableSpan * 0.24, 1.55, 0);
+      propsGroup.add(sw);
+
+      const pipe = createVerticalPipe(pipeMat, darkMetalMat);
+      pipe.position.set(usableSpan * 0.34, 0, 0);
+      propsGroup.add(pipe);
+    } else if (name === 'south') {
+      const reel = createHoseReel(darkMetalMat, hoseMat);
+      reel.position.set(usableSpan * 0.28, 1.8, 0);
+      propsGroup.add(reel);
+
+      const bucket = createMetalBucket(pipeMat, puddleMat);
+      bucket.position.set(usableSpan * 0.16, 0, 0);
+      propsGroup.add(bucket);
+    }
+
+    wGroup.add(propsGroup);
+    group.add(wGroup);
+
+    return { group: wGroup, propsGroup, currentScale: 1 };
+  };
+
+  // Subtle decorative sky-reflecting puddle glints just beside the wall base
+  const puddlesGroup = new THREE.Group();
+  const puddleSpots: Array<[number, number, number, number, number]> = [
+    [-halfW * 0.38, -(halfD - 0.2), 1.35, 0.72, 0.2],
+    [halfW * 0.42, halfD - 0.24, 1.15, 0.65, -0.3],
+    [-(halfW - 0.22), halfD * 0.22, 0.85, 1.25, 0.1],
+  ];
+  for (const [px, pz, sx, sz, ry] of puddleSpots) {
+    const p = new THREE.Mesh(new THREE.CircleGeometry(0.9, 20), puddleMat);
+    p.rotation.x = -Math.PI / 2;
+    p.rotation.z = ry;
+    p.scale.set(sx, sz, 1);
+    p.position.set(px, 0.008, pz);
+    puddlesGroup.add(p);
   }
+  group.add(puddlesGroup);
+
+  const walls = {
+    north: makeWall('north'),
+    south: makeWall('south'),
+    west: makeWall('west'),
+    east: makeWall('east'),
+  };
+
+  const applyWallScale = (w: WallControl, target: number, dt?: number): void => {
+    if (dt === undefined || dt <= 0) {
+      w.currentScale = target;
+    } else {
+      w.currentScale = THREE.MathUtils.damp(w.currentScale, target, 10, dt);
+      if (Math.abs(w.currentScale - target) < 0.01) {
+        w.currentScale = target;
+      }
+    }
+    w.group.scale.y = Math.max(0.001, w.currentScale);
+    w.group.visible = w.currentScale > 0.025;
+    // Hide protruding lamps/pipes/reels before they squash visibly
+    w.propsGroup.visible = w.currentScale > 0.9;
+  };
+
+  const updateWallVisibility = (
+    mode: WallVisibilityMode,
+    cameraPos?: THREE.Vector3,
+    dt?: number,
+  ): void => {
+    puddlesGroup.visible = mode !== 'overhead';
+
+    if (mode === 'full') {
+      applyWallScale(walls.north, 1, undefined);
+      applyWallScale(walls.south, 1, undefined);
+      applyWallScale(walls.west, 1, undefined);
+      applyWallScale(walls.east, 1, undefined);
+      return;
+    }
+
+    if (mode === 'overhead') {
+      applyWallScale(walls.north, 0, dt);
+      applyWallScale(walls.south, 0, dt);
+      applyWallScale(walls.west, 0, dt);
+      applyWallScale(walls.east, 0, dt);
+      return;
+    }
+
+    // Cutaway mode for title & 3D orbit views: hide the walls between camera and arena
+    const cx = cameraPos ? cameraPos.x : halfW;
+    const cz = cameraPos ? cameraPos.z : halfD;
+    const showNorth = cz >= -halfD * 0.25;
+    const showSouth = cz <= halfD * 0.25;
+    const showWest = cx >= -halfW * 0.25;
+    const showEast = cx <= halfW * 0.25;
+
+    applyWallScale(walls.north, showNorth ? 1 : 0, dt);
+    applyWallScale(walls.south, showSouth ? 1 : 0, dt);
+    applyWallScale(walls.west, showWest ? 1 : 0, dt);
+    applyWallScale(walls.east, showEast ? 1 : 0, dt);
+  };
 
   const dispose = (): void => {
     apronTex.dispose();
-    cardboardTex.dispose();
-    bayTex.dispose();
+    tileTexNS.dispose();
+    tileTexEW.dispose();
     const disposedGeos = new Set<THREE.BufferGeometry>();
     const disposedMats = new Set<THREE.Material>();
     group.traverse((obj) => {
@@ -831,5 +973,5 @@ export function createEnvironmentSurroundings(
     });
   };
 
-  return { group, dispose };
+  return { group, updateWallVisibility, dispose };
 }

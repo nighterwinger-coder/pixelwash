@@ -18,8 +18,8 @@ import {
   Wind,
   X,
 } from 'lucide-react';
-import menuBackdropUrl from './assets/images/pixelwash_menu_backdrop_1797994544560.jpg';
 import { FolderBrowser, LEVELS_PER_PAGE } from './components/FolderBrowser';
+import { MenuBackdrop } from './components/MenuBackdrop';
 import { PixelWashEngine } from './game/PixelWashEngine';
 import {
   getFolderLevelKey,
@@ -90,36 +90,6 @@ const REVEAL_STYLE_OPTIONS: Array<{ id: RevealPreviewStyle; label: string }> = [
   ...FILTER_OPTIONS,
 ];
 
-function PixelWashShieldMark() {
-  return (
-    <div className="relative flex flex-col items-center justify-center py-2">
-      <svg
-        width="104"
-        height="104"
-        viewBox="0 0 104 104"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        aria-hidden="true"
-        className="opacity-95 drop-shadow-[0_3px_12px_rgba(10,28,56,0.38)]"
-      >
-        {/* Top shield crown */}
-        <path
-          d="M52 10L82 22V39H75V27L52 18L29 27V39H22V22L52 10Z"
-          fill="#FFFFFF"
-        />
-        {/* Lower shield tip */}
-        <path
-          d="M22 65H29C31 76 41 85 52 90C63 85 73 76 75 65H82C79.5 80 66.5 91.5 52 97C37.5 91.5 24.5 80 22 65Z"
-          fill="#FFFFFF"
-        />
-      </svg>
-      <h1 className="font-display menu-text-shadow absolute inset-0 flex items-center justify-center text-4xl font-extrabold tracking-[0.14em] text-white whitespace-nowrap sm:text-5xl">
-        PIXEL WASH
-      </h1>
-    </div>
-  );
-}
-
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<PixelWashEngine | null>(null);
@@ -130,7 +100,6 @@ export default function App() {
   const [inspecting3D, setInspecting3D] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
   const [touchNoticeDismissed, setTouchNoticeDismissed] = useState(false);
-  const [backdropFailed, setBackdropFailed] = useState(false);
 
   const [menuPanel, setMenuPanel] = useState<'none' | 'stages' | 'settings'>('none');
 
@@ -470,15 +439,7 @@ export default function App() {
       {/* START MENU (Matches reference wash-bay backdrop + clean stacked right-side menu) */}
       {hud.mode === 'title' && (
         <div className="absolute inset-0 z-20 overflow-hidden bg-gradient-to-br from-[#2b74c7] via-[#4a9ae3] to-[#7cbce8]">
-          {!backdropFailed && (
-            <img
-              src={menuBackdropUrl}
-              alt="Pixel Wash sunlit wash bay with character and power washer"
-              referrerPolicy="no-referrer"
-              onError={() => setBackdropFailed(true)}
-              className="h-full w-full object-cover object-left"
-            />
-          )}
+          <MenuBackdrop />
 
           {/* Subtle right-side contrast scrim only where text floats over sky */}
           <div
@@ -486,14 +447,16 @@ export default function App() {
             className="pointer-events-none absolute inset-y-0 right-0 w-full bg-gradient-to-l from-[#10305e]/42 via-[#10305e]/16 to-transparent sm:w-[58%]"
           />
 
-          {/* Right-side stacked menu matching reference composition */}
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 sm:justify-end sm:pr-[9vw] md:pr-[12vw]">
-            <div className="pointer-events-auto flex flex-col items-center pt-6 sm:pt-14">
-              <PixelWashShieldMark />
+          {/* Right-side stacked menu with title positioned higher in the sky */}
+          <div className="pointer-events-none absolute inset-0 flex items-start justify-center px-6 pt-[12vh] sm:justify-end sm:pt-[15vh] sm:pr-[9vw] md:pr-[12vw]">
+            <div className="pointer-events-auto flex flex-col items-center">
+              <h1 className="font-display menu-text-shadow text-4xl font-extrabold tracking-[0.14em] text-white whitespace-nowrap sm:text-5xl">
+                PIXEL WASH
+              </h1>
 
               <nav
                 aria-label="Main menu"
-                className="mt-5 flex flex-col items-center gap-2.5 sm:gap-3"
+                className="mt-10 flex flex-col items-center gap-2.5 sm:mt-16 sm:gap-3"
               >
                 <button
                   type="button"

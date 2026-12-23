@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ProceduralAudio } from './audio';
 import {
   prepareUploadedArtwork,
@@ -71,6 +70,8 @@ const PARTICLE_COUNT = 260;
 const FPS_FOV = 68;
 const TITLE_FOV = 46;
 const LOOK_SENSITIVITY = 0.0022;
+const MAX_LOOK_DELTA_PX = 250;
+const POINTER_LOCK_IGNORE_MS = 100;
 const SPAWN_YAW = -Math.PI * 0.25;
 
 // Scratch objects reused every frame to eliminate GC churn.
@@ -113,39 +114,25 @@ function createSoftMistTexture(): THREE.CanvasTexture {
 
 function createSkyBackdropTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 1024;
+  c.width = 512;
   c.height = 512;
   const ctx = c.getContext('2d')!;
   const grad = ctx.createLinearGradient(0, 0, 0, 512);
-  grad.addColorStop(0.0, '#1f6ec4');
-  grad.addColorStop(0.32, '#4a98e0');
-  grad.addColorStop(0.50, '#a9d2f2');
-  grad.addColorStop(0.58, '#d4e6f5');
-  grad.addColorStop(1.0, '#8d9298');
+  grad.addColorStop(0.0, '#124c9b');
+  grad.addColorStop(0.32, '#2778cc');
+  grad.addColorStop(0.50, '#72b4ea');
+  grad.addColorStop(0.58, '#c7e0f4');
+  grad.addColorStop(1.0, '#80a8cc');
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 1024, 512);
+  ctx.fillRect(0, 0, 512, 512);
 
-  // Soft sunlit cumulus clouds along upper sky hemisphere
-  let seed = 4242;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  for (let i = 0; i < 24; i++) {
-    const cx = rand() * 1024;
-    const cy = 70 + rand() * 150;
-    const puffs = 4 + Math.floor(rand() * 4);
-    for (let p = 0; p < puffs; p++) {
-      const px = cx + (p - puffs / 2) * (16 + rand() * 18);
-      const py = cy + (rand() - 0.5) * 18;
-      const rx = 24 + rand() * 34;
-      const ry = 11 + rand() * 14;
-      ctx.fillStyle = `rgba(255, 255, 255, ${0.22 + rand() * 0.28})`;
-      ctx.beginPath();
-      ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
+  // Subtle warm low sun glow on the horizon for natural puddle & bevel reflections
+  const sunGrad = ctx.createRadialGradient(360, 232, 6, 360, 232, 128);
+  sunGrad.addColorStop(0.0, 'rgba(255, 240, 200, 0.78)');
+  sunGrad.addColorStop(0.28, 'rgba(255, 224, 168, 0.28)');
+  sunGrad.addColorStop(1.0, 'rgba(255, 210, 140, 0)');
+  ctx.fillStyle = sunGrad;
+  ctx.fillRect(0, 0, 512, 512);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -239,6 +226,8 @@ export class PixelWashEngine {
   private isPointerDown = false;
   private lastDragX = 0;
   private lastDragY = 0;
+  private hasDragOrigin = false;
+  private ignoreLookUntil = 0;
 
   private raycaster = new THREE.Raycaster();
   private hasHit = false;
@@ -343,7 +332,7 @@ export class PixelWashEngine {
 
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.04;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -371,7 +360,7 @@ export class PixelWashEngine {
     this.scene = new THREE.Scene();
     this.skyTex = createSkyBackdropTexture();
     this.scene.background = this.skyTex;
-    this.fog = new THREE.FogExp2(0xc4ddf4, 0.0058);
+    this.fog = new THREE.FogExp2(0xbfd9f2, 0.0042);
     this.scene.fog = this.fog;
 
     const w = this.container.clientWidth || window.innerWidth;
@@ -382,33 +371,37 @@ export class PixelWashEngine {
     this.camera.lookAt(0, 0.8, 0);
     this.scene.add(this.camera);
 
+    // Derive PBR reflections directly from the blue sky & warm low sun gradient
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    this.pmremTex = pmremGenerator.fromScene(roomEnv, 0.04).texture;
+    pmremGenerator.compileEquirectangularShader();
+    this.pmremTex = pmremGenerator.fromEquirectangular(this.skyTex).texture;
     this.scene.environment = this.pmremTex;
-    roomEnv.dispose();
     pmremGenerator.dispose();
 
-    this.hemiLight = new THREE.HemisphereLight(0xbbe0ff, 0x7a7f84, 0.92);
+    // Cool blue sky bounce paired with warm concrete ground bounce
+    this.hemiLight = new THREE.HemisphereLight(0x8ec8ff, 0x6b6761, 0.95);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfff5e2, 2.15);
-    this.keyLight.position.set(16, 26, 14);
+    // Warm low sun casting long soft shadows across concrete & tiled walls
+    this.keyLight = new THREE.DirectionalLight(0xffe0b2, 2.6);
+    this.keyLight.position.set(22, 13.5, 16);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.width = 2048;
     this.keyLight.shadow.mapSize.height = 2048;
     this.keyLight.shadow.camera.near = 2;
-    this.keyLight.shadow.camera.far = 85;
+    this.keyLight.shadow.camera.far = 90;
     this.keyLight.shadow.camera.left = -18;
     this.keyLight.shadow.camera.right = 18;
     this.keyLight.shadow.camera.top = 18;
     this.keyLight.shadow.camera.bottom = -18;
-    this.keyLight.shadow.bias = -0.0005;
-    this.keyLight.shadow.normalBias = 0.03;
+    this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.normalBias = 0.035;
+    this.keyLight.shadow.radius = 4;
     this.scene.add(this.keyLight);
 
-    this.fillLight = new THREE.DirectionalLight(0x9bd0ff, 0.55);
-    this.fillLight.position.set(-16, 12, -14);
+    // Cool blue sky fill from the opposite low side
+    this.fillLight = new THREE.DirectionalLight(0x82c0ff, 0.78);
+    this.fillLight.position.set(-18, 11, -14);
     this.scene.add(this.fillLight);
 
     this.originalTexture = this.createCrispTexture(this.rawArtworkCanvas);
@@ -417,6 +410,7 @@ export class PixelWashEngine {
     );
 
     this.environmentRig = createEnvironmentSurroundings(DEFAULT_ARENA_WIDTH, DEFAULT_ARENA_DEPTH);
+    this.environmentRig.updateWallVisibility('cutaway', this.camera.position);
     this.scene.add(this.environmentRig.group);
 
     this.arena = createWashableArena(this.revealTexture, this.originalTexture);
@@ -541,6 +535,13 @@ export class PixelWashEngine {
     this.scene.remove(this.environmentRig.group);
     this.environmentRig.dispose();
     this.environmentRig = createEnvironmentSurroundings(this.arena.arenaW, this.arena.arenaD);
+    if (this.mode === 'playing' || this.mode === 'paused') {
+      this.environmentRig.updateWallVisibility('full');
+    } else if (this.mode === 'title' || this.revealInspect3D) {
+      this.environmentRig.updateWallVisibility('cutaway', this.camera.position);
+    } else {
+      this.environmentRig.updateWallVisibility('overhead', this.camera.position);
+    }
     this.scene.add(this.environmentRig.group);
   }
 
@@ -558,6 +559,7 @@ export class PixelWashEngine {
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerCancel);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     document.addEventListener('pointerlockerror', this.handlePointerLockError);
     dom.addEventListener('pointermove', this.handlePointerMove);
@@ -580,6 +582,8 @@ export class PixelWashEngine {
   private handlePointerLockChange = (): void => {
     const locked = document.pointerLockElement === this.renderer?.domElement;
     this.pointerLocked = locked;
+    this.ignoreLookUntil = performance.now() + POINTER_LOCK_IGNORE_MS;
+    this.hasDragOrigin = false;
     if (locked) {
       this.pointerLockFailed = false;
       if (this.mode === 'paused') {
@@ -601,6 +605,7 @@ export class PixelWashEngine {
   private handlePointerLockError = (): void => {
     this.pointerLocked = false;
     this.pointerLockFailed = true;
+    this.ignoreLookUntil = performance.now() + POINTER_LOCK_IGNORE_MS;
     this.hudDirty = true;
     this.emitHud(true);
   };
@@ -609,24 +614,43 @@ export class PixelWashEngine {
     this.audio.unlock();
     const dom = this.renderer?.domElement;
     if (!dom || document.pointerLockElement === dom) return;
-    try {
-      const maybePromise = dom.requestPointerLock() as unknown as Promise<void> | undefined;
-      if (maybePromise && typeof maybePromise.catch === 'function') {
-        maybePromise.catch(() => {
-          this.pointerLockFailed = true;
-          this.hudDirty = true;
-          this.emitHud(true);
-        });
-      }
-    } catch {
+
+    const markFailed = () => {
       this.pointerLockFailed = true;
       this.hudDirty = true;
       this.emitHud(true);
+    };
+
+    const requestNormalPointerLock = () => {
+      if (document.pointerLockElement === dom) return;
+      try {
+        const maybePromise = dom.requestPointerLock() as unknown as Promise<void> | undefined;
+        if (maybePromise && typeof maybePromise.catch === 'function') {
+          maybePromise.catch(markFailed);
+        }
+      } catch {
+        markFailed();
+      }
+    };
+
+    try {
+      const requestFn = dom.requestPointerLock as unknown as (options?: {
+        unadjustedMovement?: boolean;
+      }) => Promise<void> | undefined;
+      const maybePromise = requestFn.call(dom, { unadjustedMovement: true });
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {
+          requestNormalPointerLock();
+        });
+      }
+    } catch {
+      requestNormalPointerLock();
     }
   }
 
   private exitPointerLock(): void {
     if (document.pointerLockElement) {
+      this.ignoreLookUntil = performance.now() + POINTER_LOCK_IGNORE_MS;
       try {
         document.exitPointerLock();
       } catch {
@@ -671,8 +695,32 @@ export class PixelWashEngine {
   private handleBlur = (): void => {
     this.keys.clear();
     this.isPointerDown = false;
+    this.hasDragOrigin = false;
     this.audio.setSprayState(false, this.nozzle);
   };
+
+  private warnDiscardedMove(
+    movementX: number,
+    movementY: number,
+    nowMs: number,
+    reason: string,
+  ): void {
+    console.warn('[PixelWash] Discarded pointer move', {
+      reason,
+      movementX,
+      movementY,
+      timeMs: Math.round(nowMs),
+    });
+  }
+
+  private isMoveSpike(dx: number, dy: number): boolean {
+    return (
+      !Number.isFinite(dx) ||
+      !Number.isFinite(dy) ||
+      Math.abs(dx) > MAX_LOOK_DELTA_PX ||
+      Math.abs(dy) > MAX_LOOK_DELTA_PX
+    );
+  }
 
   private applyLookDelta(dx: number, dy: number): void {
     this.yaw -= dx * LOOK_SENSITIVITY;
@@ -688,13 +736,38 @@ export class PixelWashEngine {
   private handlePointerMove = (e: PointerEvent): void => {
     if (this.mode !== 'playing') return;
 
+    const nowMs = performance.now();
+
     if (this.pointerLocked) {
+      if (nowMs < this.ignoreLookUntil) {
+        this.warnDiscardedMove(e.movementX, e.movementY, nowMs, 'pointer-lock-cooldown');
+        return;
+      }
+      if (this.isMoveSpike(e.movementX, e.movementY)) {
+        this.warnDiscardedMove(e.movementX, e.movementY, nowMs, 'movement-spike');
+        return;
+      }
       this.applyLookDelta(e.movementX, e.movementY);
     } else if (this.pointerLockFailed && this.isPointerDown) {
+      if (!this.hasDragOrigin) {
+        this.lastDragX = e.clientX;
+        this.lastDragY = e.clientY;
+        this.hasDragOrigin = true;
+        return;
+      }
       const dx = e.clientX - this.lastDragX;
       const dy = e.clientY - this.lastDragY;
       this.lastDragX = e.clientX;
       this.lastDragY = e.clientY;
+
+      if (nowMs < this.ignoreLookUntil) {
+        this.warnDiscardedMove(dx, dy, nowMs, 'pointer-lock-cooldown');
+        return;
+      }
+      if (this.isMoveSpike(dx, dy)) {
+        this.warnDiscardedMove(dx, dy, nowMs, 'drag-spike');
+        return;
+      }
       this.applyLookDelta(dx * 1.15, dy * 1.15);
     }
   };
@@ -706,6 +779,7 @@ export class PixelWashEngine {
 
     this.lastDragX = e.clientX;
     this.lastDragY = e.clientY;
+    this.hasDragOrigin = true;
 
     if (this.pointerLocked || this.pointerLockFailed) {
       this.isPointerDown = true;
@@ -717,6 +791,15 @@ export class PixelWashEngine {
 
   private handlePointerUp = (): void => {
     this.isPointerDown = false;
+    this.hasDragOrigin = false;
+    this.audio.setSprayState(false, this.nozzle);
+  };
+
+  private handlePointerCancel = (): void => {
+    this.isPointerDown = false;
+    this.hasDragOrigin = false;
+    this.lastDragX = 0;
+    this.lastDragY = 0;
     this.audio.setSprayState(false, this.nozzle);
   };
 
@@ -766,7 +849,9 @@ export class PixelWashEngine {
     this.mode = 'playing';
     this.keys.clear();
     this.isPointerDown = false;
+    this.hasDragOrigin = false;
     this.washAccum = 0;
+    this.ignoreLookUntil = performance.now() + POINTER_LOCK_IGNORE_MS;
     this.requestPointerLock();
     this.hudDirty = true;
     this.emitHud(true);
@@ -1103,9 +1188,9 @@ export class PixelWashEngine {
     this.arena.uniforms.uRevealBoost.value = 0;
     this.arena.uniforms.uOriginalBlend.value = 0;
 
-    this.fog.density = 0.0058;
-    this.hemiLight.intensity = 0.85;
-    this.keyLight.intensity = 2.0;
+    this.fog.density = 0.0042;
+    this.hemiLight.intensity = 0.95;
+    this.keyLight.intensity = 2.6;
 
     this.playerPos.copy(this.previewSavedPos);
     this.yaw = this.previewSavedYaw;
@@ -1119,7 +1204,9 @@ export class PixelWashEngine {
     this.wand.group.visible = this.mode === 'playing';
     this.keys.clear();
     this.isPointerDown = false;
+    this.hasDragOrigin = false;
     if (this.mode === 'playing') {
+      this.ignoreLookUntil = performance.now() + POINTER_LOCK_IGNORE_MS;
       this.requestPointerLock();
     }
     this.hudDirty = true;
@@ -1212,9 +1299,9 @@ export class PixelWashEngine {
     this.isPreviewReveal = false;
     this.revealPreviewStyle = 'original';
     this.revealTimer = 0;
-    this.fog.density = 0.0058;
-    this.hemiLight.intensity = 0.85;
-    this.keyLight.intensity = 2.0;
+    this.fog.density = 0.0042;
+    this.hemiLight.intensity = 0.95;
+    this.keyLight.intensity = 2.6;
     this.arena.uniforms.uRevealBoost.value = 0;
     this.arena.uniforms.uOriginalBlend.value = 0;
     this.arena.uniforms.uWaveActive.value = 0;
@@ -1259,22 +1346,30 @@ export class PixelWashEngine {
 
     if (this.mode === 'playing') {
       this.elapsedSec += dt;
+      this.environmentRig.updateWallVisibility('full');
       this.updateFirstPersonPlayer(dt);
       this.updateFirstPersonCameraAndWand(dt);
       this.updateAimAndSpray(dt);
     } else if (this.mode === 'paused') {
       // Freeze player movement, timer, and spray while holding current camera frame
+      this.environmentRig.updateWallVisibility('full');
       this.audio.setSprayState(false, this.nozzle);
       this.waterCone.visible = false;
       this.reticleGroup.visible = false;
       this.washAccum = 0;
     } else if (this.mode === 'title') {
       this.updateTitleCamera();
+      this.environmentRig.updateWallVisibility('cutaway', this.camera.position, dt);
       this.wand.group.visible = false;
       this.reticleGroup.visible = false;
       this.waterCone.visible = false;
     } else if (this.mode === 'revealing' || this.mode === 'revealed') {
       this.updateRevealSequence(dt);
+      this.environmentRig.updateWallVisibility(
+        this.revealInspect3D && this.mode === 'revealed' ? 'cutaway' : 'overhead',
+        this.camera.position,
+        dt,
+      );
     }
 
     this.updateParticles(dt);
@@ -1680,9 +1775,9 @@ export class PixelWashEngine {
         7.5,
         dt,
       );
-      this.fog.density = THREE.MathUtils.damp(this.fog.density, 0.0058, 5.0, dt);
-      this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, 0.9, 5.0, dt);
-      this.keyLight.intensity = THREE.MathUtils.damp(this.keyLight.intensity, 1.9, 5.0, dt);
+      this.fog.density = THREE.MathUtils.damp(this.fog.density, 0.0042, 5.0, dt);
+      this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, 0.95, 5.0, dt);
+      this.keyLight.intensity = THREE.MathUtils.damp(this.keyLight.intensity, 2.6, 5.0, dt);
       return;
     }
 
@@ -1727,9 +1822,9 @@ export class PixelWashEngine {
       );
     }
 
-    this.fog.density = THREE.MathUtils.lerp(0.0058, 0.0, ease);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.85, 1.55, ease);
-    this.keyLight.intensity = THREE.MathUtils.lerp(2.0, 0.95, ease);
+    this.fog.density = THREE.MathUtils.lerp(0.0042, 0.0, ease);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.95, 1.55, ease);
+    this.keyLight.intensity = THREE.MathUtils.lerp(2.6, 0.95, ease);
 
     if (camT >= 1 && this.mode === 'revealing') {
       this.mode = 'revealed';
@@ -1886,6 +1981,7 @@ export class PixelWashEngine {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerCancel);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     document.removeEventListener('pointerlockerror', this.handlePointerLockError);
 
